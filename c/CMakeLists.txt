@@ -16,6 +16,7 @@ add_library(d2note STATIC
     src/parser.c
     src/policy.c
     src/quorum.c
+    src/tsa.c
 )
 target_include_directories(d2note PUBLIC include ${SODIUM_INCLUDE_DIRS} ${OQS_INCLUDE_DIRS})
 target_link_libraries(d2note PUBLIC OpenSSL::Crypto ${SODIUM_LIBRARIES} ${OQS_LIBRARIES})

@@ -262,13 +262,11 @@ func VerifyBundleArtifacts(bundleDir string, leafIndex, treeSize uint64, root []
 		res.MerkleVerified = true
 	}
 
-	// Report RFC 3161 TSA token presence honestly without claiming offline CMS verification.
-	matches, _ := filepath.Glob(filepath.Join(bundleDir, "token-*.tsr"))
-	if len(matches) > 0 {
-		res.TSAStatus = "present_unverified"
-	} else {
-		res.TSAStatus = "absent"
+	tsaStatus, tsaCode, tsaErr := verifyBundleTSATokens(bundleDir, root)
+	if tsaErr != nil {
+		return res, tsaCode, tsaErr
 	}
+	res.TSAStatus = tsaStatus
 
 	return res, 0, nil
 }

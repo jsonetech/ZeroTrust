@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesEqual, bytesToHex, decodeHex, isZeroKey, verifyEd25519 } from "./crypto.js";
+import { verifyBundleTsaTokens } from "./tsa.js";
 
 export const RECEIPT_V12_DOMAIN = new TextEncoder().encode("nexus-acp/receipt/v1.2\0");
 
@@ -16,7 +17,7 @@ export interface ReceiptEnvelope {
 export interface BundleVerification {
   merkleVerified: boolean;
   receiptVerified: boolean;
-  tsaStatus: "" | "absent" | "present_unverified";
+  tsaStatus: "" | "absent" | "present_unverified" | "verified";
 }
 
 const LOWER_HEX_RE = /^[0-9a-f]+$/;
@@ -200,10 +201,11 @@ export function verifyBundleArtifacts(
     result.merkleVerified = true;
   }
 
-  const entries = fs.readdirSync(bundleDir);
-  if (entries.some((name) => /^token-.*\.tsr$/.test(name))) {
-    result.tsaStatus = "present_unverified";
+  const tsaCheck = verifyBundleTsaTokens(bundleDir, root);
+  if (tsaCheck.error) {
+    return { result, exitCode: tsaCheck.exitCode, error: tsaCheck.error };
   }
+  result.tsaStatus = tsaCheck.status;
 
   return { result, exitCode: 0 };
 }

@@ -103,6 +103,57 @@ def build_valid_bundle(bundle_dir: Path, include_tsr: bool = False) -> tuple[Pat
     return pol_path, l1
 
 
+_TSA_CACHE: dict[str, Path] = {}
+
+
+def _ensure_tsa_ca(cache_dir: Path) -> tuple[Path, Path, Path, Path, Path]:
+    key = str(cache_dir)
+    if key in _TSA_CACHE:
+        base = _TSA_CACHE[key]
+        return base / "ca.crt", base / "ca.key", base / "tsa.crt", base / "tsa.key", base / "wrong_ca.crt"
+    base = cache_dir / "_tsa_ca"
+    base.mkdir(parents=True, exist_ok=True)
+    ca_key, ca_crt = base / "ca.key", base / "ca.crt"
+    wca_key, wca_crt = base / "wrong_ca.key", base / "wrong_ca.crt"
+    tsa_key, tsa_csr, tsa_crt = base / "tsa.key", base / "tsa.csr", base / "tsa.crt"
+    ext = base / "tsa.ext"
+    ext.write_text("extendedKeyUsage = critical,timeStamping\nbasicConstraints = CA:FALSE\n", encoding="utf-8")
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(ca_key), "-out", str(ca_crt), "-days", "365", "-subj", "/CN=ZeroTrust Test TSA Root"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(wca_key), "-out", str(wca_crt), "-days", "365", "-subj", "/CN=Wrong Root CA"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-keyout", str(tsa_key), "-out", str(tsa_csr), "-subj", "/CN=ZeroTrust Test TSA"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["openssl", "x509", "-req", "-in", str(tsa_csr), "-CA", str(ca_crt), "-CAkey", str(ca_key), "-CAcreateserial", "-out", str(tsa_crt), "-days", "365", "-extfile", str(ext)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _TSA_CACHE[key] = base
+    return ca_crt, ca_key, tsa_crt, tsa_key, wca_crt
+
+
+def _make_real_tsa_bundle(bundle_dir: Path, data_file: Path, wrong_root: bool = False) -> None:
+    ca_crt, _ca_key, tsa_crt, tsa_key, wca_crt = _ensure_tsa_ca(bundle_dir.parent)
+    tsq = bundle_dir / "req.tsq"
+    tsr = bundle_dir / "token-1.tsr"
+    cfg = bundle_dir.parent / "_tsa_ca" / "openssl-tsa.cnf"
+    if not cfg.exists():
+        serial_file = bundle_dir.parent / "_tsa_ca" / "tsaserial"
+        serial_file.write_text("01\n", encoding="utf-8")
+        cfg.write_text(
+            f"[ tsa ]\ndefault_tsa = tsa_config1\n"
+            f"[ tsa_config1 ]\ndir = {cfg.parent.as_posix()}\n"
+            f"serial = {serial_file.as_posix()}\n"
+            f"crypto_device = builtin\n"
+            f"signer_cert = {tsa_crt.as_posix()}\n"
+            f"signer_key = {tsa_key.as_posix()}\n"
+            f"signer_digest = sha256\n"
+            f"default_policy = 1.2.3.4.1\n"
+            f"digests = sha256\n"
+            f"ess_cert_id_chain = yes\n"
+            f"chain_certs = {ca_crt.as_posix()}\n",
+            encoding="utf-8",
+        )
+    subprocess.run(["openssl", "ts", "-query", "-data", str(data_file), "-sha256", "-cert", "-out", str(tsq)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["openssl", "ts", "-reply", "-queryfile", str(tsq), "-config", str(cfg), "-out", str(tsr)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    tsq.unlink(missing_ok=True)
+    shutil.copyfile(wca_crt if wrong_root else ca_crt, bundle_dir / "roots.pem")
+
+
 def run_case(name: str, cmd: list[str], bundle: Path, policy: Path, want_rc: int, check_fn) -> bool:
     res = subprocess.run([*cmd, str(bundle), "--policy", str(policy), "--json"], capture_output=True, text=True, encoding="utf-8")
     try:
@@ -127,6 +178,32 @@ def verify_client(name: str, base_cmd: list[str]) -> bool:
         b_tsr = t / "tsr"
         p_tsr, _ = build_valid_bundle(b_tsr, include_tsr=True)
         ok &= run_case(f"{name}/tsr_present", base_cmd, b_tsr, p_tsr, 0, lambda d: d.get("ok") is True and d.get("tsa_status") == "present_unverified")
+
+        # Real OpenSSL RFC 3161 TSA verification (direct CA + wrong root + tampered root).
+        b_tsa_ok = t / "tsa_ok"
+        p_tsa_ok, _ = build_valid_bundle(b_tsa_ok, include_tsr=False)
+        if shutil.which("openssl"):
+            root_bin = b_tsa_ok / "root.bin"
+            _make_real_tsa_bundle(b_tsa_ok, root_bin)
+            ok &= run_case(f"{name}/tsa_verified", base_cmd, b_tsa_ok, p_tsa_ok, 0, lambda d: d.get("ok") is True and d.get("tsa_status") == "verified")
+
+            b_tsa_bad_root = t / "tsa_bad_root"
+            p_tsa_bad_root, _ = build_valid_bundle(b_tsa_bad_root, include_tsr=False)
+            _make_real_tsa_bundle(b_tsa_bad_root, root_bin, wrong_root=True)
+            ok &= run_case(f"{name}/tsa_wrong_ca", base_cmd, b_tsa_bad_root, p_tsa_bad_root, 10, lambda d: d.get("ok") is False)
+
+            b_tsa_bad_imp = t / "tsa_bad_imprint"
+            p_tsa_bad_imp, _ = build_valid_bundle(b_tsa_bad_imp, include_tsr=False)
+            wrong_data = t / "wrong.bin"
+            wrong_data.write_bytes(b"\x11" * 32)
+            _make_real_tsa_bundle(b_tsa_bad_imp, wrong_data)
+            ok &= run_case(f"{name}/tsa_wrong_imprint", base_cmd, b_tsa_bad_imp, p_tsa_bad_imp, 10, lambda d: d.get("ok") is False)
+
+            b_tsa_bad_der = t / "tsa_bad_der"
+            p_tsa_bad_der, _ = build_valid_bundle(b_tsa_bad_der, include_tsr=False)
+            _make_real_tsa_bundle(b_tsa_bad_der, root_bin)
+            (b_tsa_bad_der / "token-1.tsr").write_bytes(b"\xff\xfe\xfd")
+            ok &= run_case(f"{name}/tsa_bad_der", base_cmd, b_tsa_bad_der, p_tsa_bad_der, 4, lambda d: d.get("ok") is False)
 
         b_leaf = t / "bad_leaf"
         p_leaf, _ = build_valid_bundle(b_leaf)
@@ -154,7 +231,8 @@ def verify_client(name: str, base_cmd: list[str]) -> bool:
         ok &= run_case(f"{name}/missing_proof", base_cmd, b_miss, p_miss, 4, lambda d: d.get("ok") is False)
 
         if ok:
-            print(f"PASS [{name}]: 7/7 bundle verification cases matched")
+            count = 11 if shutil.which("openssl") else 7
+            print(f"PASS [{name}]: {count}/{count} bundle+TSA verification cases matched")
         return ok
 
 
