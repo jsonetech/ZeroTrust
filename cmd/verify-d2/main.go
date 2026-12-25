@@ -10,29 +10,45 @@ import (
 	"github.com/jsonetech/ZeroTrust/cliente-verificador-go-d2-c2sp/internal/d2note"
 )
 
-// CheckpointJSON representa la estructura de checkpoint.json.
 type CheckpointJSON struct {
-	Root       string `json:"root"`
-	TreeSize   uint64 `json:"tree_size"`
-	LeafIndex  uint64 `json:"leaf_index"`
+	Root      string `json:"root"`
+	TreeSize  uint64 `json:"tree_size"`
+	LeafIndex uint64 `json:"leaf_index"`
 }
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "FAIL: usage: verify-d2 <bundle-dir> [witness-keys-dir]")
+		fmt.Fprintln(os.Stderr, "FAIL: usage: verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>]")
 		os.Exit(1)
 	}
 	bundleDir := os.Args[1]
 	var witnessKeysDir string
-	if len(os.Args) >= 3 {
-		witnessKeysDir = os.Args[2]
+	var policyFile string
+	args := os.Args[2:]
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--policy" && i+1 < len(args) {
+			policyFile = args[i+1]
+			i++
+		} else if witnessKeysDir == "" && !strings.HasPrefix(args[i], "-") {
+			witnessKeysDir = args[i]
+		}
 	}
 
-	exitCode := run(bundleDir, witnessKeysDir)
+	var policy *d2note.Policy
+	if policyFile != "" {
+		var err error
+		policy, err = d2note.CargarPolicy(policyFile)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "FAIL: policy not readable: "+err.Error())
+			os.Exit(1)
+		}
+	}
+
+	exitCode := run(bundleDir, witnessKeysDir, policy)
 	os.Exit(exitCode)
 }
 
-func run(bundleDir, witnessKeysDir string) int {
+func run(bundleDir, witnessKeysDir string, policy *d2note.Policy) int {
 	// Leer checkpoint.json
 	cpJSON, err := leerCheckpointJSON(bundleDir)
 	if err != nil {
@@ -83,14 +99,18 @@ func run(bundleDir, witnessKeysDir string) int {
 		return 1
 	}
 
-	// Leer claves de testigo (opcional)
-	var witnessKeys map[string][]byte
+	// Leer claves de testigo (opcional, solo para compatibilidad sin política).
+	var keysProvided bool
 	if witnessKeysDir != "" {
-		witnessKeys, err = d2note.LeerClavesWitness(witnessKeysDir)
+		_, err = d2note.LeerClavesWitness(witnessKeysDir)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "FAIL: witness-keys/ not readable: "+err.Error())
 			return 1
 		}
+		keysProvided = true
+	}
+	if policy != nil {
+		keysProvided = true
 	}
 
 	// Procesar firmas
@@ -104,13 +124,13 @@ func run(bundleDir, witnessKeysDir string) int {
 		sigLines = lines[3:]
 	}
 
-	if err := d2note.ProcesarFirmas(note, sigLines, witnessKeys); err != nil {
+	if err := d2note.ProcesarFirmas(note, sigLines, policy); err != nil {
 		fmt.Fprintln(os.Stderr, "FAIL: "+err.Error())
 		return 1
 	}
 
 	// Veredicto final
-	veredicto, exitCode, err := d2note.VerificarQuorum(note)
+	veredicto, exitCode, err := d2note.VerificarQuorum(note, policy, note.LogSignatureVerified, keysProvided)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "FAIL: "+err.Error())
 		return exitCode
