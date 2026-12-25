@@ -34,6 +34,15 @@ public sealed class VerdictOutput
     [JsonPropertyName("log_verified")]
     public bool LogVerified { get; init; }
 
+    [JsonPropertyName("merkle_verified")]
+    public bool MerkleVerified { get; set; }
+
+    [JsonPropertyName("receipt_verified")]
+    public bool ReceiptVerified { get; set; }
+
+    [JsonPropertyName("tsa_status")]
+    public string? TsaStatus { get; set; }
+
     [JsonPropertyName("message")]
     public required string Message { get; init; }
 }

@@ -27,6 +27,9 @@ class VerdictOutput:
     verified: int = 0
     legacy: bool = False
     log_verified: bool = False
+    merkle_verified: bool = False
+    receipt_verified: bool = False
+    tsa_status: str = ""
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)

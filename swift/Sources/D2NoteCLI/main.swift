@@ -136,7 +136,8 @@ if note.isLegacy {
     emit(VerdictOutput(ok: false, status: "FAIL", exit_code: D2NoteQuorum.exitQuorum, origin: note.origin, tree_size: nil, root: nil, cosignatures: 0, verified: 0, legacy: true, log_verified: false, message: "legacy origin \(note.origin) is not witnessed (D2 not applicable)"))
 }
 
-if let rootBin, let ts = treeSizeJson, let li = leafIndexJson {
+var bundleRes: BundleVerification?
+if let rootBin, let ts = treeSizeJson, let li = leafIndexJson, let bDir = bundleDir {
     if note.root != rootBin {
         emit(failVerdict(D2NoteQuorum.exitCrypto, "checkpoint.note root differs from root.bin"))
     }
@@ -146,6 +147,11 @@ if let rootBin, let ts = treeSizeJson, let li = leafIndexJson {
     if li >= ts {
         emit(failVerdict(D2NoteQuorum.exitFormat, "checkpoint.json leaf_index \(li) must be less than tree_size \(ts)"))
     }
+    let check = D2NoteBundle.verifyBundleArtifacts(bundleDir: bDir, leafIndex: li, treeSize: ts, root: note.root)
+    if let err = check.error {
+        emit(failVerdict(check.exitCode, err))
+    }
+    bundleRes = check.result
 }
 
 var keysProvided = (policy != nil)
@@ -167,4 +173,15 @@ do {
     emit(failVerdict(D2NoteQuorum.classifyError(error.localizedDescription), error.localizedDescription))
 }
 
-emit(D2NoteQuorum.verify(note: note, policy: policy, logSignatureVerified: note.logSignatureVerified, keysProvided: keysProvided))
+let verdict = D2NoteQuorum.verify(note: note, policy: policy, logSignatureVerified: note.logSignatureVerified, keysProvided: keysProvided)
+if let bundleRes {
+    emit(VerdictOutput(
+        ok: verdict.ok, status: verdict.status, exit_code: verdict.exit_code,
+        origin: verdict.origin, tree_size: verdict.tree_size, root: verdict.root,
+        cosignatures: verdict.cosignatures, verified: verdict.verified,
+        legacy: verdict.legacy, log_verified: verdict.log_verified,
+        merkle_verified: bundleRes.merkleVerified, receipt_verified: bundleRes.receiptVerified,
+        tsa_status: bundleRes.tsaStatus, message: verdict.message
+    ))
+}
+emit(verdict)

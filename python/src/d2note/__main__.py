@@ -5,6 +5,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from .bundle import BundleVerification, verify_bundle_artifacts
 from .parser import parse_note_d2, process_signatures, split_note_lines
 from .policy import Policy, load_policy, merge_witness_keys, read_witness_keys_dir
 from .quorum import (
@@ -160,6 +161,7 @@ def run(opts: CliOptions) -> VerdictOutput:
             message=f"legacy origin {note.origin} is not witnessed (D2 not applicable)",
         )
 
+    bundle_res = BundleVerification()
     if root_bin is not None and tree_size_json is not None and leaf_index_json is not None:
         try:
             verify_root_against_json(note, root_bin, tree_size_json)
@@ -169,6 +171,11 @@ def run(opts: CliOptions) -> VerdictOutput:
             validate_leaf_index(leaf_index_json, tree_size_json)
         except ValueError as exc:
             return VerdictOutput(ok=False, status="FAIL", exit_code=EXIT_FORMAT, message=str(exc))
+        bundle_res, b_code, b_err = verify_bundle_artifacts(
+            opts.bundle_dir or "", leaf_index_json, tree_size_json, note.root
+        )
+        if b_err is not None:
+            return VerdictOutput(ok=False, status="FAIL", exit_code=b_code, message=b_err)
 
     keys_provided = False
     if opts.witness_keys_dir:
@@ -191,7 +198,11 @@ def run(opts: CliOptions) -> VerdictOutput:
         msg = str(exc)
         return VerdictOutput(ok=False, status="FAIL", exit_code=classify_error(msg), message=msg)
 
-    return verify_quorum(note, policy, note.log_signature_verified, keys_provided)
+    verdict = verify_quorum(note, policy, note.log_signature_verified, keys_provided)
+    verdict.merkle_verified = bundle_res.merkle_verified
+    verdict.receipt_verified = bundle_res.receipt_verified
+    verdict.tsa_status = bundle_res.tsa_status
+    return verdict
 
 
 def main() -> None:

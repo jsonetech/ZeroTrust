@@ -1,3 +1,4 @@
+#include "d2note/bundle.h"
 #include "d2note/crypto.h"
 #include "d2note/json_mini.h"
 #include "d2note/parser.h"
@@ -56,7 +57,7 @@ static bool is_lowercase_hex64(const char *s, size_t len) {
     return true;
 }
 
-static void print_verdict(const d2note_verdict_t *v, bool json_out, const d2note_note_t *note) {
+static void print_verdict(const d2note_verdict_t *v, bool json_out, const d2note_note_t *note, const d2note_bundle_result_t *bundle) {
     if (json_out) {
         char root_hex[65] = "";
         if (note && !note->is_legacy) d2note_hex_encode(note->root, 32, root_hex);
@@ -77,14 +78,21 @@ static void print_verdict(const d2note_verdict_t *v, bool json_out, const d2note
                 "  \"cosignatures\": %zu,\n"
                 "  \"verified\": %zu,\n"
                 "  \"legacy\": %s,\n"
-                "  \"log_verified\": %s,\n"
-                "  \"root\": \"%s\",\n"
-                "  \"message\": \"",
+                "  \"log_verified\": %s,\n",
                 v->cosignatures,
                 v->verified,
                 v->legacy ? "true" : "false",
-                v->log_verified ? "true" : "false",
-                root_hex);
+                v->log_verified ? "true" : "false");
+        if (bundle) {
+            fprintf(stdout,
+                    "  \"merkle_verified\": %s,\n"
+                    "  \"receipt_verified\": %s,\n"
+                    "  \"tsa_status\": \"%s\",\n",
+                    bundle->merkle_verified ? "true" : "false",
+                    bundle->receipt_verified ? "true" : "false",
+                    bundle->tsa_status ? bundle->tsa_status : "absent");
+        }
+        fprintf(stdout, "  \"root\": \"%s\",\n  \"message\": \"", root_hex);
         print_json_escaped(v->message);
         fputs("\"\n}\n", stdout);
     } else if (v->ok) {
@@ -144,7 +152,7 @@ int main(int argc, char **argv) {
             int code = strstr(err, "not readable") ? D2NOTE_EXIT_READ : D2NOTE_EXIT_FORMAT;
             d2note_verdict_t v = { .ok = false, .status = "FAIL", .exit_code = code };
             snprintf(v.message, sizeof(v.message), "%s", err);
-            print_verdict(&v, json_out, NULL);
+            print_verdict(&v, json_out, NULL, NULL);
             return v.exit_code;
         }
     }
@@ -237,7 +245,7 @@ int main(int argc, char **argv) {
         d2note_policy_free(policy);
         d2note_verdict_t v = { .ok = false, .status = "FAIL", .exit_code = d2note_classify_error(err) };
         snprintf(v.message, sizeof(v.message), "%s", err);
-        print_verdict(&v, json_out, NULL);
+        print_verdict(&v, json_out, NULL, NULL);
         return v.exit_code;
     }
     free(note_text);
@@ -245,17 +253,19 @@ int main(int argc, char **argv) {
     if (note->is_legacy) {
         d2note_verdict_t v = { .ok = false, .status = "FAIL", .exit_code = D2NOTE_EXIT_QUORUM, .legacy = true };
         snprintf(v.message, sizeof(v.message), "legacy origin %s is not witnessed (D2 not applicable)", note->origin);
-        print_verdict(&v, json_out, note);
+        print_verdict(&v, json_out, note, NULL);
         d2note_note_free(note);
         d2note_policy_free(policy);
         return v.exit_code;
     }
 
+    d2note_bundle_result_t bundle_res;
+    const d2note_bundle_result_t *bundle_ptr = NULL;
     if (has_bundle) {
         if (memcmp(note->root, root_bin, 32) != 0) {
             d2note_verdict_t v = { .ok = false, .status = "FAIL", .exit_code = D2NOTE_EXIT_CRYPTO };
             snprintf(v.message, sizeof(v.message), "checkpoint.note root differs from root.bin");
-            print_verdict(&v, json_out, note);
+            print_verdict(&v, json_out, note, NULL);
             d2note_note_free(note);
             d2note_policy_free(policy);
             return v.exit_code;
@@ -263,7 +273,7 @@ int main(int argc, char **argv) {
         if (note->tree_size != tree_size_json) {
             d2note_verdict_t v = { .ok = false, .status = "FAIL", .exit_code = D2NOTE_EXIT_CRYPTO };
             snprintf(v.message, sizeof(v.message), "checkpoint.note tree_size %" PRIu64 " differs from checkpoint.json %" PRIu64, note->tree_size, tree_size_json);
-            print_verdict(&v, json_out, note);
+            print_verdict(&v, json_out, note, NULL);
             d2note_note_free(note);
             d2note_policy_free(policy);
             return v.exit_code;
@@ -271,15 +281,25 @@ int main(int argc, char **argv) {
         if (leaf_index_json >= tree_size_json) {
             d2note_verdict_t v = { .ok = false, .status = "FAIL", .exit_code = D2NOTE_EXIT_FORMAT };
             snprintf(v.message, sizeof(v.message), "checkpoint.json leaf_index %" PRIu64 " must be less than tree_size %" PRIu64, leaf_index_json, tree_size_json);
-            print_verdict(&v, json_out, note);
+            print_verdict(&v, json_out, note, NULL);
             d2note_note_free(note);
             d2note_policy_free(policy);
             return v.exit_code;
         }
+        int b_code = d2note_verify_bundle_artifacts(bundle_dir, leaf_index_json, tree_size_json, note->root, &bundle_res, err, sizeof(err));
+        if (b_code != 0) {
+            d2note_verdict_t v = { .ok = false, .status = "FAIL", .exit_code = b_code };
+            snprintf(v.message, sizeof(v.message), "%s", err);
+            print_verdict(&v, json_out, note, NULL);
+            d2note_note_free(note);
+            d2note_policy_free(policy);
+            return v.exit_code;
+        }
+        bundle_ptr = &bundle_res;
     }
 
     d2note_verdict_t verdict = d2note_verify_quorum(note, policy, note->log_signature_verified, keys_provided);
-    print_verdict(&verdict, json_out, note);
+    print_verdict(&verdict, json_out, note, bundle_ptr);
     d2note_note_free(note);
     d2note_policy_free(policy);
     return verdict.exit_code;

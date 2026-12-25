@@ -73,3 +73,83 @@ jobs:
           java-version: "17"
       - run: mvn -f java/pom.xml test
       - run: mvn -f java/pom.xml package -DskipTests
+
+  c:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build pkg-config libssl-dev libsodium-dev
+      - name: Cache liboqs 0.12.0
+        id: cache-liboqs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /opt/liboqs
+          key: liboqs-0.12.0-${{ runner.os }}-${{ runner.arch }}
+      - name: Build liboqs 0.12.0
+        if: steps.cache-liboqs.outputs.cache-hit != 'true'
+        run: |
+          git init /tmp/liboqs-src
+          git -C /tmp/liboqs-src remote add origin https://github.com/open-quantum-safe/liboqs.git
+          git -C /tmp/liboqs-src fetch --depth 1 origin f4b96220e4bd208895172acc4fedb5a191d9f5b1
+          git -C /tmp/liboqs-src checkout --detach f4b96220e4bd208895172acc4fedb5a191d9f5b1
+          cmake -S /tmp/liboqs-src -B /tmp/liboqs-build -G Ninja \
+            -DCMAKE_INSTALL_PREFIX=/opt/liboqs \
+            -DBUILD_SHARED_LIBS=ON \
+            -DOQS_BUILD_ONLY_LIB=ON \
+            -DOQS_USE_OPENSSL=ON
+          cmake --build /tmp/liboqs-build
+          sudo cmake --install /tmp/liboqs-build
+      - name: Configure, build, and test C verifier
+        env:
+          PKG_CONFIG_PATH: /opt/liboqs/lib/pkgconfig
+          LD_LIBRARY_PATH: /opt/liboqs/lib
+        run: |
+          cmake -S c -B c/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build c/build
+          ctest --test-dir c/build --output-on-failure
+
+  swift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: swift-actions/setup-swift@7ca6abe6b3b0e8b5421b88be48feee39cbf52c6a # v2.4.0
+        with:
+          swift-version: "6.0"
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build pkg-config libssl-dev libsodium-dev
+      - name: Cache liboqs 0.12.0
+        id: cache-liboqs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /opt/liboqs
+          key: liboqs-0.12.0-${{ runner.os }}-${{ runner.arch }}
+      - name: Build liboqs 0.12.0
+        if: steps.cache-liboqs.outputs.cache-hit != 'true'
+        run: |
+          git init /tmp/liboqs-src
+          git -C /tmp/liboqs-src remote add origin https://github.com/open-quantum-safe/liboqs.git
+          git -C /tmp/liboqs-src fetch --depth 1 origin f4b96220e4bd208895172acc4fedb5a191d9f5b1
+          git -C /tmp/liboqs-src checkout --detach f4b96220e4bd208895172acc4fedb5a191d9f5b1
+          cmake -S /tmp/liboqs-src -B /tmp/liboqs-build -G Ninja \
+            -DCMAKE_INSTALL_PREFIX=/opt/liboqs \
+            -DBUILD_SHARED_LIBS=ON \
+            -DOQS_BUILD_ONLY_LIB=ON \
+            -DOQS_USE_OPENSSL=ON
+          cmake --build /tmp/liboqs-build
+          sudo cmake --install /tmp/liboqs-build
+      - name: Build and test Swift verifier
+        env:
+          PKG_CONFIG_PATH: /opt/liboqs/lib/pkgconfig
+          LD_LIBRARY_PATH: /opt/liboqs/lib
+        run: |
+          swift build --package-path swift
+          swift test --package-path swift

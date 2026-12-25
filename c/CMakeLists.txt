@@ -10,6 +10,7 @@ pkg_check_modules(SODIUM REQUIRED libsodium)
 pkg_check_modules(OQS REQUIRED liboqs)
 
 add_library(d2note STATIC
+    src/bundle.c
     src/crypto.c
     src/json_mini.c
     src/parser.c

@@ -23,8 +23,18 @@ public final class Quorum {
         int verified,
         boolean legacy,
         boolean log_verified,
+        boolean merkle_verified,
+        boolean receipt_verified,
+        String tsa_status,
         String message
-    ) {}
+    ) {
+        public VerdictOutput(
+            boolean ok, String status, int exit_code, String origin, BigInteger tree_size,
+            String root, int cosignatures, int verified, boolean legacy, boolean log_verified, String message
+        ) {
+            this(ok, status, exit_code, origin, tree_size, root, cosignatures, verified, legacy, log_verified, false, false, null, message);
+        }
+    }
 
     private Quorum() {}
 

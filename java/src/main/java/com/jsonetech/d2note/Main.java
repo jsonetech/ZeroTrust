@@ -149,6 +149,7 @@ public final class Main {
                 "legacy origin " + note.origin + " is not witnessed (D2 not applicable)");
         }
 
+        Bundle.BundleVerification bundleRes = null;
         if (rootBin != null && treeSizeJson != null && leafIndexJson != null) {
             try {
                 Quorum.verifyRootAgainstJson(note, rootBin, treeSizeJson);
@@ -160,6 +161,11 @@ public final class Main {
             } catch (Exception e) {
                 return fail(Quorum.EXIT_FORMAT, e.getMessage());
             }
+            Bundle.BundleCheckOutcome bOut = Bundle.verifyBundleArtifacts(Path.of(opts.bundleDir), leafIndexJson, treeSizeJson, note.root);
+            if (bOut.error() != null) {
+                return fail(bOut.exitCode(), bOut.error());
+            }
+            bundleRes = bOut.result();
         }
 
         boolean keysProvided = false;
@@ -182,7 +188,15 @@ public final class Main {
             return fail(Quorum.classifyError(e.getMessage()), e.getMessage());
         }
 
-        return Quorum.verify(note, policy, note.logSignatureVerified, keysProvided);
+        Quorum.VerdictOutput v = Quorum.verify(note, policy, note.logSignatureVerified, keysProvided);
+        if (bundleRes != null) {
+            return new Quorum.VerdictOutput(
+                v.ok(), v.status(), v.exit_code(), v.origin(), v.tree_size(), v.root(),
+                v.cosignatures(), v.verified(), v.legacy(), v.log_verified(),
+                bundleRes.merkleVerified(), bundleRes.receiptVerified(), bundleRes.tsaStatus(), v.message()
+            );
+        }
+        return v;
     }
 
     private static Quorum.VerdictOutput fail(int code, String msg) {
