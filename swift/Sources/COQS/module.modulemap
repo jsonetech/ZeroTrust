@@ -1,0 +1,5 @@
+module COQS [system] {
+  header "shim.h"
+  link "oqs"
+  export *
+}

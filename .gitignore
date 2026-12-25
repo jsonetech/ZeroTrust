@@ -1,0 +1,35 @@
+# OpenCode local infrastructure
+.atl/
+
+# Go build outputs
+*.exe
+/verify-d2
+testdata/verify-d2-go.exe
+
+# TypeScript / Node
+typescript/node_modules/
+typescript/dist/
+
+# Python
+python/.pytest_cache/
+python/**/__pycache__/
+python/src/*.egg-info/
+python/*.egg-info/
+*.pyc
+
+# C# / .NET
+csharp/bin/
+csharp/obj/
+
+# Java / Maven
+java/target/
+
+# C / CMake
+c/build/
+
+# Swift
+swift/.build/
+
+# OS / Editor noise
+.DS_Store
+Thumbs.db

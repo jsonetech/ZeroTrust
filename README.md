@@ -1,518 +1,247 @@
-# ZeroTrust — Cliente Verificador Externo D2/C2SP (Go)
+# ZeroTrust — Clientes Verificadores Offline D2/C2SP (Multi-Lenguaje)
 
-Repositorio independiente de NexusZT que implementa un **verificador offline** de notas de checkpoint D2/C2SP escrito en Go puro (solo stdlib). Lee archivos generados por NexusZT (checkpoint notes, bundle directories, witness keys, políticas de confianza) y decide de forma determinista si una nota de checkpoint es válida según las reglas D2/C2SP, sin depender de ninguna librería ni binario de NexusZT.
-
----
-
-## Propósito y objetivo
-
-El objetivo de este repositorio es proporcionar un **cliente verificador externo e independiente** del protocolo D2 (C2SP-compatible checkpoints) definido en NexusZT (BLUEPRINT v3.0, secciones 2 y 8). Permite a cualquier parte interesada, sin acceso al código Rust de NexusZT, verificar de forma offline y autónoma:
-
-1. Que una nota de checkpoint D2 tiene el formato correcto (origen opaco, separador en blanco, líneas de firma con em-dash U+2014, clasificación de payloads por longitud 68/64/114 bytes).
-2. Que el cuerpo canónico de la nota (`<origin>\n<tree_size>\n<root_b64>\n`) coincide con el `root.bin` y `checkpoint.json` del bundle.
-3. Que se cumple el quórum de 2 de 3 **operadores distintos** con cosignaturas Ed25519 (tipo `0x04`) verificadas criptográficamente.
-4. Que, cuando una política de confianza declara una clave de log (`LogVkey`), la firma del log (tipo `0x01`) está presente y verifica contra dicha clave (garantía G2/B1).
-5. Que no existen fallos abiertos (fail-open): si se proporcionan claves de testigo pero ninguna verifica, el verificador falla cerrado con código de salida 1.
-
-Este cliente es consumido por agentes o procesos externos que necesitan validar de forma independiente la integridad y el testigo de checkpoints producidos por NexusZT, sin confiar en el propio servidor que los genera.
+Repositorio independiente de NexusZT que implementa **verificadores offline** de notas de checkpoint D2/C2SP en **7 lenguajes independientes** (**Go, TypeScript, Python, C#, Java, C y Swift**), con **verificación criptográfica real Ed25519 y ML-DSA-44 (FIPS 204)** en todos los clientes, sin stubs ni placeholders y sin depender de binarios ni librerías Rust de NexusZT.
 
 ---
 
-## Alcance y límites
+## 1. Propósito, alcance y garantías
 
-**Este cliente:**
+Cada cliente lee artefactos generados por NexusZT (`checkpoint.note`, `checkpoint.json`, `root.bin`, `witness-keys/*.hex` y archivos JSON de política `--policy`) y decide de forma determinista y offline si un checkpoint es válido bajo las reglas D2/C2SP:
 
-- **No depende de NexusZT** ni de ninguna de sus librerías Rust.
-- **No ejecuta código de NexusZT.** Solo lee archivos generados por NexusZT.
-- Es un **verificador offline**: dado un directorio de bundle y opcionalmente un directorio de claves de testigo y/o un archivo de política, decide si la nota es válida.
-- **Falla cerrado (fail-closed):** ante cualquier ambiguedad, firma inválida, quórum insuficiente, split-view detectado o formato desconocido, devuelve error y no emite veredicto de éxito.
+- **Independencia total:** ninguno importa ni invoca código de NexusZT ni delega en el cliente Go.
+- **Criptografía real en los 7 ecosistemas:** Ed25519 (RFC 8032) + ML-DSA-44 (FIPS 204, `public_key = 1312 B`, `signature = 2420 B`, `payload = 2432 B`).
+- **Fail-closed estricto:** ante ambigüedad de formato, padding base64 no canónico, firma inválida, desajuste contra `root.bin`/`checkpoint.json` o quórum insuficiente, el verificador falla con código de salida distinto de `0`.
+- **Sin fail-open:** si se proveen claves (por `--policy` o `witness-keys/`) pero ninguna verifica criptográficamente (`cosignatures >= 2 && verified == 0 && keysProvided`), el veredicto es `FAIL` con exit code `17`.
 
-**Este cliente NO:**
+### Garantías implementadas (`B1–B3`, `S1`, `S3`, Seguridad)
 
-- No genera notas de checkpoint (eso lo hace el gateway de NexusZT).
-- No verifica ML-DSA-44 criptográficamente offline (FIPS 204 requiere librerías no incluidas por defecto; solo cuenta la presencia de cosignaturas tipo `0x06`).
-- No gestiona claves privadas ni realiza firmado.
-- No tiene acceso a red ni a servicios de NexusZT.
-
----
-
-## Relación con NexusZT
-
-| Concepto | NexusZT (Rust) | ZeroTrust (Go, este repo) |
-|----------|---------------|---------------------------|
-| Módulo D2 puro | `crates/nexus-verify/src/checkpoint_note.rs` | `internal/d2note/` (independiente) |
-| Adaptador gateway | `crates/nexus-gateway/src/anchor/checkpoint_note.rs` | N/A (este cliente no publica notas) |
-| Verificador offline bundle | `scripts/anchor/verify-bundle.sh` | `cmd/verify-d2/main.go` |
-| Pruebas de integración | `crates/nexus-gateway/tests/f5_trust_anchoring.rs` | `internal/d2note/note_test.go` |
-| CLI verificación | `nexus-verify --checkpoint` | `verify-d2 --policy` |
-| Wasm verification | `nexus_verify_wasm.wasm` | N/A |
-
-Este cliente implementa las garantías **G2–G5** del NexusZT auditado (firma de log obligatoria, quórum por operador, orígenes personalizados, claves hex/C2SP, corrección de texto de operadores) reflectidas en el lado del cliente externo como **B1–B3, S1, S3 y fix de fail-open**.
+| ID | Garantía | Comportamiento exacto |
+|---|---|---|
+| **B1** | Firma de log obligatoria | Si `--policy` declara un `logs[]` para `note.origin`, la nota **debe** incluir una firma `0x01` válida con `witness_id == origin` sobre el cuerpo canónico; si falta → exit `18`, si es inválida → exit `10`. |
+| **B2** | Quórum por operador distinto | Las cosignaturas válidas (`0x04` / `0x06`) se deduplican por `witnesses[].operator`, no por `witness_id`. Dos testigos del mismo operador cuentan como `1`. |
+| **B3** | Orígenes personalizados | Cualquier origen no-legacy (`!strings.HasPrefix(origin, "nexus-zt.tlog/v1/")`) se acepta en el parseo; si hay política, debe coincidir exactamente por string con `logs[].origin`. |
+| **S1** | Claves hex o base64 C2SP | `logs[].public_key` (32 B) y `witnesses[].vkey` (32 B Ed25519 o 1312 B ML-DSA-44), así como archivos `witness-keys/*.hex`, aceptan tanto hex como base64 RFC 4648 estricto. |
+| **S3** | Origen legacy (`nexus-zt.tlog/v1/`) | Se parsea y marca `legacy = true` sin error sintáctico, pero **no es witnessed**; devuelve `FAIL` con exit code `17`. |
+| **Security** | Fix de fail-open | `cosignatures >= 2 && verified == 0 && keysProvided` → `FAIL` (exit `17`). Solo se emite `WARNING` (exit `0`) cuando `keysProvided == false` (no se aportó ni `--policy` ni `witness-keys/`). |
 
 ---
 
-## Formato del checkpoint note D2
+## 2. Especificación técnica del formato D2/C2SP
 
-Una nota de checkpoint D2 es un archivo de texto UTF-8 (sin BOM) con la siguiente estructura:
+### 2.1 Estructura de `checkpoint.note`
 
-```
+Archivo UTF-8 (sin BOM). Antes de parsear, todos los finales de línea se normalizan (`\r\n` → `\n`, `\r` suelto → `\n`), y si existe una línea vacía final tras el último `\n`, se descarta para el conteo de líneas:
+
+```text
 nexus-zt.log/<64-hex-minusculas>
-<tree_size decimal>
-<root_b64 RFC4648>
+<tree_size decimal u64>
+<root_b64 RFC 4648 con padding =>
 
-— <witness_id> <base64_payload_68_bytes>
-— <witness_id> <base64_payload_64_bytes>
-— <witness_id> <base64_payload_114_bytes>
-```
-
-### Cuerpo canónico (líneas 1–3)
-
-Las tres primeras líneas forman el **cuerpo canónico** que se firma y que un verificador offline debe recomputar exactamente:
-
-| Línea | Campo | Formato | Reglas |
-|-------|-------|---------|--------|
-| 1 | `origin` | `nexus-zt.log/<hex64>` u origen declarado en política | Prefijo `nexus-zt.log/` + exactamente 64 chars hex minúsculos `[0-9a-f]`, o cualquier origen no-legacy declarado en la política (`--policy`). |
-| 2 | `tree_size` | decimal u64 canónico | Sin ceros iniciales (salvo `"0"`). Solo dígitos ASCII. |
-| 3 | `root_b64` | base64 RFC 4648 con padding `=` | 32 bytes decodificados. Debe coincidir byte a byte con `root.bin`. |
-
-Los bytes exactos que se firman son:
-
-```
-<origin>\n<tree_size>\n<root_b64>\n
-```
-
-### Separador (línea 4)
-
-Una línea en blanco separa el cuerpo canónico de las líneas de firma. Es obligatoria cuando hay al menos una línea de firma.
-
-### Líneas de firma (a partir de la línea 5)
-
-Cada línea tiene el formato:
-
-```
+— <witness_id> <base64_payload>
 — <witness_id> <base64_payload>
 ```
 
-Donde `—` es **em-dash U+2014** (no guion medio `-`), seguido de un espacio ASCII `0x20`.
+#### Cuerpo canónico (líneas 1–3)
 
-El payload se decodifica y se clasifica por longitud:
+Los bytes exactos firmados por el log (`0x01`) y por los testigos (`0x04` y `0x06`) son:
 
-| Longitud (bytes) | Tipo | Significado | Estructura interna | Verificación criptográfica offline |
-|------------------|------|-------------|---------------------|------------------------------------|
-| 68 | `0x01` Log signature | Firma del log | `key_id[0:4] || signature[4:68]` | **Sí** — con `LogVkey` de la política (garantía B1). |
-| 64 | `0x04` Ed25519 cosignature | Cosignatura testigo | `signature[0:64]` (puro Ed25519) | **Sí** — con `crypto/ed25519` de stdlib Go sobre el cuerpo canónico. |
-| 114 | `0x06` ML-DSA-44 cosignature | Cosignatura ML-DSA-44 | `key_id[0:4] || timestamp[4:12] || signature[12:114]` | **No** — solo se cuenta su presencia. |
-| Otro | — | Inválido | — | Falla la verificación de esa línea. |
-
-### key_id
-
-```
-key_id = SHA-256(name || 0x0A || type || public_key)[0:4]
+```text
+<origin>\n<tree_size>\n<root_b64>\n
 ```
 
-### Formato legacy (`nexus-zt.tlog/v1/`)
+Reglas de validación:
+1. **`origin` (línea 1):** si comienza por `nexus-zt.tlog/v1/`, se marca `is_legacy = true`. En otro caso, se conserva el string exacto.
+2. **`tree_size` (línea 2):** entero decimal ASCII `u64` (`0 <= tree_size <= 2^64 - 1`), no vacío, solo dígitos `[0-9]`, sin ceros a la izquierda salvo `"0"`.
+3. **`root_b64` (línea 3):** base64 RFC 4648 estricto (sin espacios, múltiplos de 4, padding `=` canónico validado por re-codificación) que decodifica a exactamente **32 bytes**.
 
-Se reconoce sintácticamente pero **no es WITNESSED** (no aplica quórum D2). El cliente devuelve error `LegacyNotWitnessed` y código de salida 2.
+#### Separador y líneas de firma (línea 4+)
+
+- Si hay líneas posteriores a la 3, la **línea 4** debe estar vacía (o solo espacios en blanco). En caso contrario → error de formato (exit `4`).
+- Desde la línea 5 en adelante:
+  - No se permiten líneas vacías dentro de la sección de firmas (exit `4`).
+  - Cada línea debe iniciar exactamente por **em-dash U+2014** (`\u2014`, UTF-8 `E2 80 94`) seguido de espacio ASCII `0x20` (`"— "`). Prefijos como `"-- "` fallan con exit `4`.
+  - Formato: `— <witness_id> <base64_payload>`. `witness_id` no puede ser vacío ni contener espacios, `\t`, `\r`, `\n`.
+  - `witness_id` duplicados se ignoran tras la primera aparición válida.
+
+### 2.2 Clasificación estricta de payloads por longitud
+
+| Longitud decodada | Tipo | Algoritmo | Estructura del payload | Mensaje verificado |
+|---|---|---|---|---|
+| **68 bytes** | `0x01` | Ed25519 (Log) | `key_id[0:4] \|\| signature[4:68]` | `canonical_text` |
+| **64 bytes** | `0x04` | Ed25519 (Testigo) | `signature[0:64]` | `canonical_text` |
+| **2432 bytes** | `0x06` | ML-DSA-44 (FIPS 204) | `key_id[0:4] \|\| timestamp[4:12] \|\| signature[12:2432]` (`2420 B`) | `canonical_text` |
+| Cualquier otra | — | Inválido | Rechazado | Exit `4` |
+
+### 2.3 Derivación de `key_id`
+
+```text
+key_id = SHA-256(name || 0x0A || type_byte || public_key)[0:4]
+```
+
+- `name`: bytes UTF-8 de `witness_id` (o `origin` para firma de log `0x01`).
+- `0x0A`: byte literal newline.
+- `type_byte`: `0x01`, `0x04` o `0x06`.
+- `public_key`: bytes crudos de la clave (`32 B` Ed25519, `1312 B` ML-DSA-44, o `origin` UTF-8 para el identificador del log en `0x01`).
+
+### 2.4 Archivos de bundle y política
+
+- **`checkpoint.json`**: `{"root": "<64 hex lowercase>", "tree_size": <u64>, "leaf_index": <u64>}` con `leaf_index < tree_size`.
+- **`root.bin`**: exactamente 32 bytes binarios; debe coincidir byte a byte con el `root_b64` decodado de `checkpoint.note`.
+- **`witness-keys/*.hex`**: archivos `<witness_id>.hex` con clave pública Ed25519 (32 B) o ML-DSA-44 (1312 B) en hex o base64 (se normalizan `\r`/`\n` y espacios; archivos no `.hex` o inválidos se ignoran).
+- **`--policy <file>`**:
+  ```json
+  {
+    "policy_version": 1,
+    "logs": [
+      {
+        "origin": "nexus-zt.log/303132...",
+        "key_id": "b62e867f",
+        "public_key": "<64 hex o 44 base64>"
+      }
+    ],
+    "witnesses": [
+      {
+        "name": "w-ed1",
+        "operator": "org-a",
+        "vkey": "<hex o base64: 32B Ed25519 o 1312B ML-DSA-44>"
+      }
+    ]
+  }
+  ```
 
 ---
 
-## Formato de checkpoint.json y root.bin
+## 3. Contrato CLI unificado y códigos de salida
 
-### checkpoint.json
+Todos los clientes soportan ambos modos de invocación (con subcomando opcional `verify` y salida `--json`):
+
+```text
+verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>] [--json]
+verify-d2 --note <file> [--witness-keys <dir>] [--policy <file>] [--json]
+```
+
+### Códigos de salida deterministas
+
+| Código | Constante | Significado |
+|---|---|---|
+| `0` | `EXIT_OK` | Verificación `OK` (quórum válido) o `WARNING` (sin claves provistas) |
+| `2` | `EXIT_USAGE` | Error de argumentos o flags CLI |
+| `3` | `EXIT_READ` | Error de lectura de archivo o directorio (`policy`, `checkpoint.json`, `root.bin`, `checkpoint.note`, `witness-keys`) |
+| `4` | `EXIT_FORMAT` | Error de formato (nota truncada, base64 no canónico, sin separador, prefijo distinto a `— `, `leaf_index >= tree_size`, JSON inválido) |
+| `10` | `EXIT_CRYPTO` | Error criptográfico o de integridad (`log signature invalid`, `root differs`, `tree_size differs`) |
+| `17` | `EXIT_QUORUM` | Quórum insuficiente (`verified < 2`, mismo operador, fail-open con claves provistas, `nexus-zt.tlog/v1/` legacy) |
+| `18` | `EXIT_POLICY` | Incumplimiento de política (`LogVkey` declarado en política pero falta firma de log en la nota) |
+
+### Salida `--json` (`VerdictOutput`)
 
 ```json
 {
-  "root": "2f1774895bcfee5766824504c1125ceb82ac73716279bb9c97c6778e40e91b23",
-  "tree_size": 4,
-  "leaf_index": 3
+  "ok": true,
+  "status": "OK",
+  "exit_code": 0,
+  "origin": "nexus-zt.log/303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f",
+  "tree_size": 12,
+  "root": "303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f",
+  "cosignatures": 2,
+  "verified": 2,
+  "legacy": false,
+  "log_verified": false,
+  "message": "OK: checkpoint.note binds tree_size 12 and root ... (2 cosignatures verified offline)"
 }
 ```
 
-| Campo | Tipo | Reglas |
-|-------|------|--------|
-| `root` | string (64 hex minúsculos) | 32 bytes del checkpoint root en hexadecimal, sin prefijo `0x`. |
-| `tree_size` | integer | Entero ≥ 0. Cantidad de hojas en el árbol Merkle. |
-| `leaf_index` | integer | Entero ≥ 0. Índice de la hoja de este recibo en el árbol. Debe ser menor que `tree_size`. |
+---
 
-### root.bin
+## 4. Matriz de clientes e implementación criptográfica
 
-- Tamaño: exactamente 32 bytes binarios crudos.
-- Contenido: el checkpoint root en formato raw bytes (no hex, no base64).
-- Comparación: los 32 bytes decodificados de `root_b64` en `checkpoint.note` deben coincidir byte a byte con `root.bin`.
+| Lenguaje | Ruta | Runtime / Compilador | SHA-256 | Ed25519 | ML-DSA-44 (FIPS 204) |
+|---|---|---|---|---|---|
+| **Go** | [cmd/verify-d2/](file:///c:/Users/sonet/Documents/GitHub/ZeroTrust/cmd/verify-d2/main.go), [internal/d2note/](file:///c:/Users/sonet/Documents/GitHub/ZeroTrust/internal/d2note/crypto.go) | Go `1.27+` | `crypto/sha256` | `crypto/ed25519` | `crypto/mldsa` (stdlib Go 1.27) |
+| **TypeScript** | [typescript/](file:///c:/Users/sonet/Documents/GitHub/ZeroTrust/typescript/package.json) | Node `26.15.1` (`>=26.0.0`) | `@noble/hashes` | `@noble/ed25519` | `@noble/post-quantum` (`ml_dsa44`) |
+| **Python** | [python/](file:///c:/Users/sonet/Documents/GitHub/ZeroTrust/python/pyproject.toml) | Python `3.11+` (`3.15.3`) | `hashlib` | `cryptography` | `dilithium-py` (`ML_DSA_44`) |
+| **C#** | [csharp/](file:///c:/Users/sonet/Documents/GitHub/ZeroTrust/csharp/D2Note.Verify.csproj) | .NET `11.0` | `System.Security.Cryptography.SHA256` | `BouncyCastle.Cryptography` (`2.6.2`) | `BouncyCastle.Cryptography` (`MLDsaSigner`) |
+| **Java** | [java/](file:///c:/Users/sonet/Documents/GitHub/ZeroTrust/java/pom.xml) | OpenJDK `21` (`source/target 17`) | `java.security.MessageDigest` | `bcprov-jdk18on` (`1.80`) | `org.bouncycastle.pqc.crypto.mldsa.MLDSASigner` |
+| **C** | [c/](file:///c:/Users/sonet/Documents/GitHub/ZeroTrust/c/CMakeLists.txt) | GCC `16.2` / C11 (`-Wall -Wextra -Werror`) | `OpenSSL` (`EVP_sha256`) | `libsodium` (`1.0.22`) | `liboqs` (`0.12.0`, `OQS_SIG_alg_ml_dsa_44`) |
+| **Swift** | [swift/](file:///c:/Users/sonet/Documents/GitHub/ZeroTrust/swift/Package.swift) | Swift `6.4.4` | `CryptoKit` (Apple) / `COpenSSL` (Linux) | `CryptoKit` (Apple) / `CSodium` (Linux) | `COQS` (`liboqs 0.12.0`) |
 
 ---
 
-## Formato de política de confianza (`--policy`)
+## 5. Estructura del repositorio
 
-El archivo de política JSON declara las anclas de confianza del verificador:
-
-```json
-{
-  "policy_version": 1,
-  "logs": [
-    {
-      "origin": "nexus-zt.log/026fc78573d5e3c8d2b8b60611a27344",
-      "key_id": "b62e867f",
-      "public_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
-    }
-  ],
-  "witnesses": [
-    {
-      "name": "w-a",
-      "operator": "org-a",
-      "vkey": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
-    },
-    {
-      "name": "w-b",
-      "operator": "org-b",
-      "vkey": "AQIDBAUGBwgJCgsMDQ4PEBESExQ=" 
-    }
-  ]
-}
-```
-
-| Campo | Tipo | Reglas |
-|-------|------|--------|
-| `policy_version` | uint32 | Solo `1` es aceptado. |
-| `logs[].origin` | string | Origen del log (exacto match con `note.Origin`). Puede ser cualquier string no-legacy. |
-| `logs[].key_id` | string | 8 chars hex (4 bytes) del `key_id` del log. |
-| `logs[].public_key` | string | 32 bytes Ed25519 en hex (64 chars) o base64 C2SP (44 chars). |
-| `witnesses[].name` | string | `witness_id` usado en las líneas de firma. |
-| `witnesses[].operator` | string | Identificador del operador para dedupe de quórum (garantía B2). |
-| `witnesses[].vkey` | string | 32 bytes Ed25519 en hex o base64 C2SP. |
-
-### Garantías implementadas mediante la política
-
-- **B1 — Firma del log obligatoria:** si la política declara un `LogVkey` para el `origin` de la nota, la nota **debe** contener una firma de log (tipo `0x01`) válida sobre el cuerpo canónico con la clave pública declarada. Falta o inválida => `witnessed = false`, exit 1.
-- **B2 — Quórum por operador:** las cosignaturas verificadas se deduplican por `operator_id`, no por `witness_id`. Se requieren al menos 2 operadores distintos.
-- **B3 — Orígenes personalizados:** cualquier origen no-legacy declarado en la política se acepta (no solo `nexus-zt.log/...`).
-- **S1 — Claves hex o base64 C2SP:** `vkey` y `public_key` aceptan tanto hex-32-byte como base64 C2SP.
-
----
-
-## Quórum 2-of-3 y seguridad
-
-### Reglas de quórum
-
-Una nota D2 es válida solo si se cumplen **ambas** condiciones:
-
-1. Al menos **2 cosignaturas distintas** de testigos están presentes (`cosignatures >= 2`).
-2. De las cosignaturas Ed25519 (tipo `0x04`) para las que se disponga de clave pública (vía `witness-keys/` o `--policy`), al menos **2 deben verificar criptográficamente** contra el cuerpo canónico (`verified >= 2`).
-3. Las 2 cosignaturas verificadas deben provenir de **operadores distintos** (garantía B2).
-
-### Ejemplos
-
-| Escenario | cosignatures | verified | Operadores distintos | Veredicto | Exit code |
-|-----------|-------------|----------|----------------------|-----------|-----------|
-| 2 testigos Ed25519, ambos verifican, 2 operadores | 2 | 2 | 2 | OK | 0 |
-| 3 testigos, 2 claves verifican, 3 operadores | 3 | 2 | 3 | OK | 0 |
-| 2 testigos, 1 verifica, 1 ML-DSA-44 | 2 | 1 | 2 | FAIL | 1 |
-| 2 testigos con Log signature, sin claves Ed25519 | 2 | 0 | 1 | FAIL | 1 |
-| 2 testigos, mismo operador, ambos verifican | 2 | 2 | 1 | FAIL | 1 |
-| 2 testigos, claves provistas, ninguna verifica | 2 | 0 | 2 | FAIL (fail-open fixed) | 1 |
-
-### Fix de fail-open (seguridad)
-
-Antes de la corrección, `cosignatures >= 2 && verified == 0` con claves provistas devolvía `WARNING` (exit 0). Ahora devuelve **FAIL** (exit 1), porque no se puede distinguir "no hay claves" de "claves presentes pero ninguna verifica".
-
----
-
-## Uso del CLI
-
-```
-verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>]
-```
-
-### Argumentos
-
-| Argumento | Descripción | Obligatorio |
-|-----------|-------------|-------------|
-| `<bundle-dir>` | Directorio con `checkpoint.json`, `root.bin` y `checkpoint.note` | Sí |
-| `[witness-keys-dir]` | Directorio con archivos `<witness_id>.hex` (32 bytes hex = 64 chars) | No |
-| `--policy <file>` | Archivo de política JSON con `logs` y `witnesses` | No |
-
-### Ejemplos
-
-**Verificación básica (solo cuerpo canónico, sin claves):**
-```bash
-go run ./cmd/verify-d2 ./bundle
-# Salida: FAIL: checkpoint.note needs at least 2 witness cosignatures, found 0
-# Exit code: 1
-```
-
-**Con claves de testigo (verificación criptográfica Ed25519):**
-```bash
-go run ./cmd/verify-d2 ./bundle ./witness-keys
-```
-
-**Con política de confianza (firma de log obligatoria, quórum por operador):**
-```bash
-go run ./cmd/verify-d2 ./bundle ./witness-keys --policy ./policy.json
-```
-
-**Binario compilado:**
-```bash
-go build -o verify-d2 ./cmd/verify-d2
-./verify-d2 ./bundle ./witness-keys --policy ./policy.json
-```
-
-### Códigos de salida
-
-| Código | Significado |
-|--------|-------------|
-| `0` | OK (verificación exitosa) o WARNING (cosignaturas presentes sin claves disponibles) |
-| `1` | Fallo de verificación (quórum insuficiente, firma inválida, root mismatch, formato malformed, etc.) |
-| `2` | Formato legacy `nexus-zt.tlog/v1/` detectado (no es D2) |
-
-Todos los errores se escriben en stderr con prefijo `FAIL:`.
-
----
-
-## Estructura del proyecto
-
-```
+```text
 ZeroTrust/
-├── go.mod                          # module github.com/jsonetech/ZeroTrust/cliente-verificador-go-d2-c2sp, go 1.27
-├── go.sum
-├── README.md                       # este documento
-├── AGENTS.md                       # instrucciones para agentes de código
+├── go.mod / go.sum                      # Módulo Go principal (Go 1.27)
+├── cmd/verify-d2/                       # CLI Go (main.go, main_test.go)
+├── internal/d2note/                     # Librería Go (crypto.go, note.go, verify.go, note_test.go)
+├── typescript/                          # Cliente TypeScript (Node >=26, Vitest)
+├── python/                              # Cliente Python (pyproject.toml, pytest)
+├── csharp/                              # Cliente C# (.NET 11, xUnit)
+├── java/                                # Cliente Java (Maven, JUnit 5)
+├── c/                                   # Cliente C11 (CMake, OpenSSL + libsodium + liboqs)
+├── swift/                               # Cliente Swift 6.4 (SwiftPM, COQS/CSodium/COpenSSL)
+├── testdata/vectors/manifest.json       # 16 vectores compartidos (Ed25519 + ML-DSA-44 real)
+├── tools/
+│   ├── gen-vectors/main.go              # Generador determinista de vectores desde Go 1.27
+│   └── verify-all-clients.py            # Verificador cruzado e2e de todos los CLIs
 ├── docs/
-│   └── especificacion-cliente-verificador-go-d2-c2sp.md  # especificación técnica completa
-├── odd/
-│   └── tasks/
-│       └── cliente-verificador-go-d2-c2sp.md             # tareas ODD (Organic Driven Development)
-├── cmd/
-│   └── verify-d2/
-│       └── main.go               # punto de entrada CLI (package main)
-└── internal/
-    └── d2note/
-        ├── note.go               # parseo de nota D2, cuerpo canónico, firmas, CRLF→LF, CargarPolicy
-        ├── crypto.go             # DerivarKeyID, DecodificarPayload, VerificarEd25519, TipoDePayload, ClavePublicaDesdeHexOBase64
-        ├── verify.go             # VerificarQuorum (quórum 2-of-3, fail-open fix), VerificarRootContraJSON, LeafIndexValido
-        └── note_test.go          # tests (testing estándar de Go, t.TempDir para bundles)
-```
-
-`.atl/` es infraestructura de OpenCode (skill registry), no parte del proyecto.
-
----
-
-## API pública del paquete `internal/d2note`
-
-### Structs
-
-```go
-type CheckpointNote struct {
-    Origin                  string
-    TreeSize                uint64
-    Root                    []byte // 32 bytes
-    CanonicalText           []byte // <origin>\n<tree_size>\n<root_b64>\n
-    LogSignature            *LogSignature
-    LogSignatureVerified    bool
-    Cosignatures            []Cosignature
-    IsLegacy                bool
-    OperatorsDistinctCount  int
-}
-
-type LogSignature struct {
-    WitnessID string // debe ser igual a Origin
-    KeyID     []byte // 4 bytes
-    Signature []byte // 64 bytes
-}
-
-type Cosignature struct {
-    WitnessID  string
-    Type       byte // 0x04 Ed25519, 0x06 ML-DSA-44
-    KeyID      []byte // 4 bytes (para 0x04 y 0x06)
-    Timestamp  []byte // 8 bytes big-endian (solo 0x06)
-    Signature  []byte // 64 bytes (0x04) o 102 bytes (0x06)
-    Payload    []byte // payload completo decodado
-    Verified   bool   // solo para 0x04
-}
-
-type LogVkey struct {
-    Origin    string
-    KeyID     []byte // 4 bytes
-    PublicKey []byte // 32 bytes Ed25519
-}
-
-type WitnessPolicy struct {
-    Name      string
-    Operator  string
-    PublicKey []byte // 32 bytes Ed25519
-}
-
-type Policy struct {
-    LogVkeys  []LogVkey
-    Witnesses []WitnessPolicy
-}
-```
-
-### Funciones públicas
-
-```go
-// ParseNotaD2 parsea el texto completo de una nota D2.
-func ParseNotaD2(text string) (*CheckpointNote, error)
-
-// ValidarCuerpoCanonico valida las 3 primeras líneas (origin, tree_size, root_b64).
-func ValidarCuerpoCanonico(lines []string) (*CheckpointNote, error)
-
-// ProcesarFirmas procesa las líneas de firma aplicando B1, B2 y S1.
-func ProcesarFirmas(note *CheckpointNote, lines []string, policy *Policy) error
-
-// VerificarQuorum aplica las reglas de quórum 2-of-3 y devuelve el veredicto.
-func VerificarQuorum(note *CheckpointNote, policy *Policy, logSignatureVerified bool, keysProvided bool) (veredicto string, exitCode int, err error)
-
-// DerivarKeyID computa key_id = SHA-256(name || 0x0A || type || public_key)[0:4].
-func DerivarKeyID(name string, typ byte, publicKey []byte) []byte
-
-// ClavePublicaDesdeHexOBase64 decodifica clave pública desde hex o base64 C2SP (S1).
-func ClavePublicaDesdeHexOBase64(val string) ([]byte, error)
-
-// CargarPolicy carga un archivo de política JSON.
-func CargarPolicy(path string) (*Policy, error)
-```
-
-### Métodos de CheckpointNote
-
-```go
-// CosignaturasDistintas devuelve el número de operadores distintos (B2).
-func (n *CheckpointNote) CosignaturasDistintas() int
-
-// CosignaturasVerificadas devuelve el número de cosignaturas Ed25519 verificadas con operadores distintos.
-func (n *CheckpointNote) CosignaturasVerificadas() int
-```
-
-### Métodos de Policy
-
-```go
-// LogVkeyForOrigin busca la clave de log declarada para el origen dado (B1).
-func (p *Policy) LogVkeyForOrigin(origin string) *LogVkey
-
-// OperatorForWitness devuelve el operador de un witness_id (B2).
-func (p *Policy) OperatorForWitness(wid string) string
-
-// WitnessPublicKey devuelve la clave pública de un witness_id.
-func (p *Policy) WitnessPublicKey(wid string) []byte
+│   ├── especificacion-cliente-verificador-go-d2-c2sp.md
+│   ├── arquitectura-clientes-independientes.md
+│   └── NexusZT-especificación-descentralizar-confianza.md
+├── AGENTS.md
+└── README.md
 ```
 
 ---
 
-## Casos de uso y ejemplos de bundles
+## 6. Compilación, ejecución y pruebas
 
-### Estructura de un bundle válido
-
-```
-bundle/
-├── checkpoint.json   # {"root":"...","tree_size":4,"leaf_index":2}
-├── root.bin          # 32 bytes binarios
-└── checkpoint.note   # nota D2 con cuerpo canónico + firmas
-```
-
-### Estructura de directorio de claves de testigo
-
-```
-witness-keys/
-├── w-a.hex   # 64 caracteres hex = 32 bytes clave pública Ed25519
-├── w-b.hex
-└── w-c.hex
-```
-
-### Ejemplo de nota D2 válida (texto)
-
-```
-nexus-zt.log/ac3812bccc43a391bb65053a897dcb5a1234567890abcdef1234567890abcdef
-5
-aGVsbG8gd29ybGQ=
-
-— nexus-zt.log/ac3812bccc43a391bb65053a897dcb5a1234567890abcdef1234567890abcdef <base64(68 bytes log sig)>
-— w-a <base64(64 bytes Ed25519 sig)>
-— w-b <base64(64 bytes Ed25519 sig)>
-```
-
----
-
-## Manejo de CRLF vs LF (Windows)
-
-El cliente maneja line endings de forma robusta:
-
-- Acepta tanto `\n` (Unix) como `\r\n` (Windows).
-- Antes de cualquier parseo, convierte todas las ocurrencias de `\r\n` a `\n` y elimina cualquier `\r` suelto.
-- Esta normalización aplica tanto al archivo `checkpoint.note` como a los archivos de claves en `witness-keys/*.hex`.
-
-Justificación: en Windows con `core.autocrlf=true` el checkout es CRLF, lo que puede causar fallos silenciosos en parsers que asumen `\n` exclusivamente.
-
----
-
-## Comandos OpenSSL para verificación manual
-
-Para verificar una cosignatura Ed25519 con OpenSSL:
+### Vectores compartidos y verificación cruzada
 
 ```bash
-# 1. Crear DER SubjectPublicKeyInfo para Ed25519
-printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00' > witness.der
-printf '%s' "$(cat witness-keys/w-a.hex | tr -d '\r\n')" | xxd -r -p >> witness.der
+# Regenerar testdata/vectors/manifest.json desde Go 1.27
+go run ./tools/gen-vectors
 
-# 2. Convertir DER a PEM
-openssl pkey -pubin -inform DER -in witness.der -out witness.pem
+# Verificación cruzada e2e en Windows (Go, TypeScript, Python, C#)
+python tools/verify-all-clients.py windows
 
-# 3. Preparar el cuerpo canónico (primeras 3 líneas de checkpoint.note)
-head -n 3 checkpoint.note > note.body
-
-# 4. Decodificar la cosignatura base64 a binario
-printf '%s' "<base64_cosignature>" | openssl enc -d -base64 -A -out cosig.bin
-
-# 5. Verificar
-openssl pkeyutl -verify -pubin -inkey witness.pem -rawin \
-    -in note.body -sigfile cosig.bin
+# Verificación cruzada e2e en Kali-Linux WSL2 (C, Swift)
+wsl -d kali-linux -- python3 /mnt/c/Users/sonet/Documents/GitHub/ZeroTrust/tools/verify-all-clients.py wsl
 ```
 
-Si retorna `Signature Verified Successfully`, la cosignatura es válida.
+### Comandos por lenguaje
 
----
-
-## Limitaciones y alcance
-
-- **ML-DSA-44 (tipo `0x06`)** no se verifica criptográficamente offline en esta versión (FIPS 204 requiere librería externa no incluida por defecto). Solo se cuenta su presencia para `cosignatures`.
-- **Split-view** entre múltiples notas no se detecta automáticamente en este CLI (verifica un bundle a la vez). La detección de split-view dentro de un mismo bundle se hace comparando el cuerpo canónico de cada cosignatura Ed25519 con el cuerpo declarado.
-- **No hay CI ni pre-commit** configurados en este repositorio.
-- **Licencia:** Privado / interno.
-
----
-
-## Tests
-
-Ejecutar todos los tests:
-
-```bash
-go test ./...
-```
-
-Ejecutar con verbose:
-
-```bash
-go test -v ./internal/d2note/
-```
-
-Los tests cubren:
-- T1–T13: casos originales de verificación D2 (quórum, legacy, split-view, CRLF, ML-DSA, etc.).
-- TestB1_LogSignatureRequerida: política con LogVkey, nota sin firma => exit 1.
-- TestB1b_FirmaLogInvalida: firma del log inválida => ProcesarFirmas falla.
-- TestB2_DosWitnessesMismoOperador: dos witnesses, un operador => 1 operador distinto => exit 1.
-- TestB3_OrigenCustomAceptado: origen personalizado aceptado.
-- TestS1_ClaveDesdeBase64C2SP: clave desde base64 C2SP y hex.
-- TestSecurity_FailOpenConClaves: claves provistas pero ninguna verifica => exit 1.
-
----
-
-## Comandos de desarrollo
-
-```bash
-go build ./...        # compila todo
-go vet ./...          # análisis estático
-go test ./...         # todos los tests
-go run ./cmd/verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>]
-```
-
----
-
-**Fin de la documentación.** Este README es la fuente de verdad para el propósito, objetivo y operación del cliente verificador ZeroTrust D2/C2SP.
+- **Go:**
+  ```bash
+  go vet ./... && go test -v ./...
+  go run ./cmd/verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>] [--json]
+  ```
+- **TypeScript (Node 26.15.1):**
+  ```bash
+  cd typescript && npm install && npm run build && npm test
+  node dist/cli.js --note ../testdata/... --policy ... --json
+  ```
+- **Python:**
+  ```bash
+  cd python && python -m pip install -e ".[dev]" && python -m pytest -v
+  python -m d2note --note ... --policy ... --json
+  ```
+- **C# (.NET 11):**
+  ```bash
+  cd csharp && dotnet test D2Note.Verify.Tests.csproj
+  dotnet run --project D2Note.Verify.csproj -- --note ... --policy ... --json
+  ```
+- **Java (Maven en Kali WSL2 / Linux):**
+  ```bash
+  cd java && mvn test -B
+  ```
+- **C (CMake + Ninja en Kali WSL2):**
+  ```bash
+  cmake -S c -B /tmp/d2note-c-build -GNinja
+  cmake --build /tmp/d2note-c-build
+  ctest --test-dir /tmp/d2note-c-build --output-on-failure
+  ```
+- **Swift (Swift 6.4.4 en Kali WSL2):**
+  ```bash
+  cd swift
+  PKG_CONFIG_PATH=/usr/local/lib/pkgconfig /opt/swift-6.4.4/usr/bin/swift test --scratch-path /tmp/d2note-swift-build-644
+  ```

@@ -1,0 +1,27 @@
+{
+  "name": "@jsonetech/d2note-verify",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Independent offline D2/C2SP checkpoint note verifier (Ed25519 + ML-DSA-44 FIPS 204)",
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "bin": {
+    "d2note-verify": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run",
+    "verify-d2": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@noble/ed25519": "^2.2.3",
+    "@noble/hashes": "^1.7.1",
+    "@noble/post-quantum": "^0.4.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  }
+}

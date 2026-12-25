@@ -4,7 +4,7 @@
 **Ruta del documento:** `docs/especificacion-cliente-verificador-go-d2-c2sp.md`
 **Lenguaje de implementación:** Go (módulo independiente de NexusZT)
 **Estado:** Especificación completa implementada
-**Versión:** 1.1 (incluye correcciones B1–B3, S1, S3 y fix de fail-open)
+**Versión:** 2.0 (incluye ML-DSA-44 FIPS 204 real, contrato CLI unificado `--note`/`--witness-keys`/`--json`, códigos de salida `0/2/3/4/10/17/18`, correcciones B1–B3, S1, S3 y fix de fail-open)
 
 ---
 
@@ -16,7 +16,7 @@ Este documento especifica el cliente verificador externo escrito en Go. El clien
 - **No ejecuta código de NexusZT.** Solo lee archivos generados por NexusZT (checkpoint notes, bundle directories, witness keys, políticas de confianza).
 - Es un **verificador offline**: dado un directorio de bundle y opcionalmente un directorio de claves de testigos y/o un archivo de política, decide si la nota de checkpoint es válida según las reglas D2/C2SP.
 - **Falla cerrado (fail-closed):** ante cualquier ambiguedad, firma inválida, quórum insuficiente, split-view detectado o formato desconocido, devuelve error y no emite veredicto de éxito.
-- **No permite fail-open:** si se proporcionan claves de testigo pero ninguna verifica criptográficamente, el cliente falla con código de salida 1 (no emite WARNING).
+- **No permite fail-open:** si se proporcionan claves de testigo pero ninguna verifica criptográficamente, el cliente falla con código de salida `17` (no emite WARNING).
 
 El cliente es el verificador independiente del protocolo D2 (C2SP-compatible checkpoints) definido en NexusZT (BLUEPRINT v3.0, secciones 2 y 8). Implementa las garantías auditadas **G2–G5** de NexusZT reflectidas en el lado del cliente externo como **B1–B3, S1, S3 y fix de fail-open**.
 
@@ -26,12 +26,12 @@ El cliente es el verificador independiente del protocolo D2 (C2SP-compatible che
 
 | ID | Garantía | Descripción |
 |----|----------|-------------|
-| **B1** | Firma del log obligatoria | Si la política declara un `LogVkey` para el `origin` de la nota, la nota **debe** contener una firma de log (tipo `0x01`) válida sobre el cuerpo canónico con la clave pública declarada. Falta o inválida => `witnessed = false`, exit 1. |
+| **B1** | Firma del log obligatoria | Si la política declara un `LogVkey` para el `origin` de la nota, la nota **debe** contener una firma de log (tipo `0x01`) válida sobre el cuerpo canónico con la clave pública declarada. Falta => exit `18`; inválida => exit `10`. |
 | **B2** | Quórum por operador distinto | Las cosignaturas verificadas se deduplican por `operator_id` (declarado en la política), no por `witness_id`. Se requieren al menos 2 operadores distintos para alcanzar quórum. |
 | **B3** | Orígenes personalizados | Cualquier origen no-legacy declarado en la política se acepta (no solo `nexus-zt.log/...`). El match es exacto por string. |
-| **S1** | Claves hex o base64 C2SP | Las claves públicas (`vkey` de testigos, `public_key` de logs) aceptan tanto hex-32-byte (64 chars) como base64 C2SP (44 chars, 32 bytes decodados). |
+| **S1** | Claves hex o base64 C2SP | Las claves públicas (`vkey` de testigos, `public_key` de logs) aceptan tanto hex como base64 C2SP (32 bytes Ed25519 o 1312 bytes ML-DSA-44 para testigos; 32 bytes Ed25519 para logs). |
 | **S3** | Origen legacy parsea OK | El origen legacy `nexus-zt.tlog/v1/...` se acepta sintácticamente y se marca `IsLegacy = true`, pero **no es WITNESSED** (no aplica quórum D2). No es un error de parseo. |
-| **Security** | Fail-open fix | Si `cosignatures >= 2 && verified == 0` y se proporcionaron claves, el cliente falla con exit 1 (antes era WARNING exit 0). |
+| **Security** | Fail-open fix | Si `cosignatures >= 2 && verified == 0` y se proporcionaron claves, el cliente falla con exit `17` (antes era WARNING exit `0`). |
 
 ---
 
@@ -46,7 +46,7 @@ nexus-zt.log/<64-hex-minusculas>
 
 — <witness_id> <base64_payload_68_bytes>
 — <witness_id> <base64_payload_64_bytes>
-— <witness_id> <base64_payload_114_bytes>
+— <witness_id> <base64_payload_2432_bytes>
 ```
 
 ### 3.1 Cuerpo canónico (líneas 1–3)
@@ -91,7 +91,7 @@ El payload se decodifica y se clasifica por longitud:
 |------------------------------|------|-------------|---------------------|------------------------------------|
 | 68 | `0x01` Log signature | Firma del log | `key_id[0:4] || signature[4:68]` | **Sí** — con `LogVkey` de la política (garantía B1). |
 | 64 | `0x04` Ed25519 cosignature | Cosignatura testigo | `signature[0:64]` (puro Ed25519) | **Sí** — con `crypto/ed25519` de stdlib Go sobre el cuerpo canónico. |
-| 114 | `0x06` ML-DSA-44 cosignature | Cosignatura ML-DSA-44 | `key_id[0:4] || timestamp[4:12] || signature[12:114]` | **No** — solo se cuenta su presencia. No se verifica offline. |
+| 2432 | `0x06` ML-DSA-44 cosignature | Cosignatura ML-DSA-44 (FIPS 204) | `key_id[0:4] || timestamp[4:12] || signature[12:2432]` | **Sí** — con `crypto/mldsa` (Go 1.27+) o librería FIPS 204 equivalente sobre el cuerpo canónico (`public_key` 1312 bytes, `signature` 2420 bytes). |
 | Otro | — | Inválido | — | Falla la verificación de esa línea. |
 
 **Reglas adicionales de líneas de firma:**
@@ -113,7 +113,7 @@ Donde:
 - `name`: string ASCII del identificador (witness_id o origin).
 - `0x0A`: byte literal newline (separador).
 - `type`: byte del tipo de firma (`0x01`, `0x04`, o `0x06`).
-- `public_key`: bytes de la clave pública (32 bytes para Ed25519).
+- `public_key`: bytes de la clave pública (32 bytes para Ed25519, 1312 bytes para ML-DSA-44; en la firma de log `0x01`, Go y los demás clientes derivan el `key_id` usando los bytes UTF-8 de `origin`).
 - Resultado: exactamente 4 bytes, representados como 8 caracteres hexadecimales minúsculos cuando se imprime.
 
 ### 3.5 Formato legacy (nexus-zt.tlog/v1/)
@@ -135,7 +135,7 @@ El cliente debe reconocer el origen legacy `nexus-zt.tlog/v1/<log_id>` para pode
 |---------------|----------------------------------|------------------------------|------------------------------------|
 | `0x01` Log signature | Sí (presencia) | **Sí** (con LogVkey de política) | Sí (B1) |
 | `0x04` Ed25519 cosignature | Sí (presencia) | Sí (si verifica con clave pública) | Sí |
-| `0x06` ML-DSA-44 cosignature | Sí (presencia) | **No** | No |
+| `0x06` ML-DSA-44 cosignature | Sí (presencia) | **Sí** (si verifica con clave pública de 1312 bytes) | Sí (FIPS 204) |
 
 ### 4.2 Reglas de quórum
 
@@ -152,16 +152,16 @@ Una nota D2 es válida solo si se cumplen **todas** las condiciones:
 |-----------|-------------|----------|----------------------|------------------|-------------------|-----------|-----------|
 | 2 testigos Ed25519, ambos verifican, 2 operadores | 2 | 2 | 2 | No | N/A | OK | 0 |
 | 3 testigos, 2 claves verifican, 3 operadores | 3 | 2 | 3 | No | N/A | OK | 0 |
-| 2 testigos, 1 verifica, 1 ML-DSA-44 | 2 | 1 | 2 | No | N/A | FAIL | 1 |
-| 2 testigos con Log signature, sin claves Ed25519 | 2 | 0 | 1 | No | N/A | FAIL | 1 |
-| 2 testigos, mismo operador, ambos verifican | 2 | 2 | 1 | No | N/A | FAIL | 1 |
-| 2 testigos, claves provistas, ninguna verifica | 2 | 0 | 2 | No | N/A | FAIL (fail-open fixed) | 1 |
-| Política con LogVkey, nota sin firma de log | 2 | 2 | 2 | Sí | No | FAIL | 1 |
-| Política con LogVkey, nota con firma de log inválida | 2 | 2 | 2 | Sí | No | FAIL | 1 |
+| 2 testigos, 1 verifica, 1 ML-DSA-44 sin clave/inválida | 2 | 1 | 2 | No | N/A | FAIL | 17 |
+| 2 testigos con Log signature, sin claves Ed25519 | 2 | 0 | 1 | No | N/A | FAIL | 17 |
+| 2 testigos, mismo operador, ambos verifican | 2 | 2 | 1 | No | N/A | FAIL | 17 |
+| 2 testigos, claves provistas, ninguna verifica | 2 | 0 | 2 | No | N/A | FAIL (fail-open fixed) | 17 |
+| Política con LogVkey, nota sin firma de log | 2 | 2 | 2 | Sí | No | FAIL | 18 |
+| Política con LogVkey, nota con firma de log inválida | 2 | 2 | 2 | Sí | No | FAIL | 10 |
 
 ### 4.4 Fix de fail-open (seguridad)
 
-Antes de la corrección, `cosignatures >= 2 && verified == 0` con claves provistas devolvía `WARNING` (exit 0). Ahora devuelve **FAIL** (exit 1), porque no se puede distinguir "no hay claves" de "claves presentes pero ninguna verifica".
+Antes de la corrección, `cosignatures >= 2 && verified == 0` con claves provistas devolvía `WARNING` (exit `0`). Ahora devuelve **FAIL** (exit `17`), porque no se puede distinguir "no hay claves" de "claves presentes pero ninguna verifica".
 
 ### 4.5 Split-view detection (falla cerrado)
 
@@ -302,7 +302,7 @@ Desde la línea 4 en adelante:
    f. Clasificar por longitud del payload decodado:
       - **68 bytes (Log, tipo 0x01):** validar que `witness_id == origin`. Si hay `LogVkey` en política para este origen, verificar Ed25519 sobre `note.CanonicalText` con `LogVkey.PublicKey` (B1). Contar como `log_signature_present`. Incrementar `cosignatures`.
       - **64 bytes (Ed25519 cosignature, tipo 0x04):** buscar clave pública de `witness_id` (vía `witness-keys/` o política). Si existe, verificar con `crypto/ed25519` sobre el cuerpo canónico. Incrementar `cosignatures` y, si verifica, `verified`.
-      - **114 bytes (ML-DSA-44, tipo 0x06):** contar presencia. Incrementar `cosignatures`. No verificar offline.
+      - **2432 bytes (ML-DSA-44, tipo 0x06):** extraer `key_id[0:4]`, `timestamp[4:12]` y `signature[12:2432]` (2420 bytes). Si hay clave pública de 1312 bytes para `witness_id`, verificar ML-DSA-44 (FIPS 204) sobre `note.CanonicalText`. Incrementar `cosignatures` y, si verifica, `verified`.
       - **Otro:** error de línea mal formada.
    g. Para tipo 0x04 y 0x06, registrar el `operator_id` de la política para dedupe de quórum (B2).
 
@@ -312,15 +312,17 @@ Desde la línea 4 en adelante:
 |-----------|-----------|-----------|
 | `cosignatures >= 2` y `verified >= 2` y operadores distintos >= 2 | `OK` — nota válida, quórum alcanzado | 0 |
 | `cosignatures >= 2` y `verified == 0` y no hay claves disponibles | `WARNING` — N cosignatures presentes, ninguna verificada | 0 |
-| `cosignatures >= 2` y `verified == 0` y hay claves disponibles | `FAIL` — claves provistas pero ninguna verifica (fail-open fix) | 1 |
-| `cosignatures >= 2` y `1 <= verified < 2` | `FAIL` — quórum insuficiente verificado | 1 |
-| `cosignatures < 2` | `FAIL` — necesita al menos 2 cosignaturas | 1 |
-| Nota sin firmas (solo cuerpo canónico) | `FAIL` — necesita al menos 2 cosignaturas | 1 |
-| LogVkey en política pero falta firma de log | `FAIL` — firma del log requerida | 1 |
-| LogVkey en política pero firma de log inválida | `FAIL` — firma del log inválida | 1 |
-| Cualquier error de formato | `FAIL` — malformed note | 1 |
-| Formato legacy detectado | `FAIL` — LegacyNotWitnessed | 2 |
-| Tampering de root | `FAIL` — root mismatch | 1 |
+| `cosignatures >= 2` y `verified == 0` y hay claves disponibles | `FAIL` — claves provistas pero ninguna verifica (fail-open fix) | 17 |
+| `cosignatures >= 2` y `1 <= verified < 2` | `FAIL` — quórum insuficiente verificado | 17 |
+| `cosignatures < 2` | `FAIL` — necesita al menos 2 cosignaturas | 17 |
+| Nota sin firmas (solo cuerpo canónico) | `FAIL` — necesita al menos 2 cosignaturas | 17 |
+| LogVkey en política pero falta firma de log | `FAIL` — firma del log requerida | 18 |
+| LogVkey en política pero firma de log inválida | `FAIL` — firma del log inválida | 10 |
+| Cualquier error de formato | `FAIL` — malformed note | 4 |
+| Formato legacy detectado | `FAIL` — LegacyNotWitnessed | 17 |
+| Tampering de root o `tree_size` | `FAIL` — root/tree_size mismatch | 10 |
+| Error de lectura de archivo/directorio | `FAIL` — not readable | 3 |
+| Error de argumentos CLI | `FAIL` — usage | 2 |
 
 ### Paso 6: Detección de tampering (root inválido)
 
@@ -350,9 +352,10 @@ El cliente Go debe manejar line endings de forma robusta:
 
 ### 10.2 ML-DSA-44 (tipo 0x06)
 
-- Payload: 114 bytes = `key_id[4] ‖ timestamp[8] ‖ signature[102]`.
-- El cliente **no verifica** ML-DSA-44 offline en esta versión (FIPS 204 requiere librería criptográfica no incluida por defecto).
-- El cliente solo cuenta la presencia de cosignaturas ML-DSA-44 para efectos de `cosignatures`, pero no las incluye en el conteo `verified` de quórum Ed25519.
+- Clave pública: 1312 bytes (FIPS 204 ML-DSA-44), almacenada en hex (2624 chars) o base64 C2SP.
+- Payload: 2432 bytes = `key_id[4] ‖ timestamp[8] ‖ signature[2420]`.
+- Mensaje a verificar: el cuerpo canónico `<origin>\n<tree_size>\n<root_b64>\n`.
+- Verificación nativa: en Go 1.27+ usar `crypto/mldsa` (`mldsa.NewPublicKey(mldsa.MLDSA44(), publicKey)` y `mldsa.Verify(pk, message, signature, nil)`). Otros clientes usan librerías FIPS 204 reales (`@noble/post-quantum`, BouncyCastle, `liboqs`, etc.).
 
 ### 10.3 key_id derivación
 
@@ -399,21 +402,25 @@ ZeroTrust/
 
 `.atl/` es infraestructura de OpenCode (skill registry), no parte del proyecto.
 
-**Entrada CLI:**
+**Entrada CLI unificada (Go, TypeScript, Python, C#, Java, C y Swift):**
 
 ```
-verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>]
+verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>] [--json]
+verify-d2 --note <file> [--witness-keys <dir>] [--policy <file>] [--json]
 ```
 
-- `bundle-dir`: directorio que contiene `checkpoint.json`, `root.bin`, `checkpoint.note` (opcional).
-- `witness-keys-dir`: directorio opcional con `<witness_id>.hex`. Si se omite, las cosignaturas Ed25519 no pueden verificarse criptográficamente (solo warning).
+- `bundle-dir`: directorio que contiene `checkpoint.json`, `root.bin` y `checkpoint.note`.
+- `--note <file>`: verifica una nota directamente sin requerir `checkpoint.json` ni `root.bin`.
+- `witness-keys-dir` / `--witness-keys <dir>`: directorio opcional con `<witness_id>.hex` (Ed25519 32 B o ML-DSA-44 1312 B en hex o base64). Se fusiona con la política sin sobrescribir operadores ya declarados.
 - `--policy <file>`: archivo de política JSON con `logs` y `witnesses`.
+- `--json`: emite el veredicto estructurado `VerdictOutput` por stdout.
+- También se acepta el subcomando opcional `verify` antes de los argumentos.
 
 **Salida:**
 
-- Éxito: código de salida 0, mensaje `OK: checkpoint.note binds tree_size N and root <hex> (V cosignatures verified offline)`.
-- Advertencia: código de salida 0, mensaje `WARNING: witness-keys absent: N cosignatures present, none verified`.
-- Fallo: código de salida != 0, mensaje `FAIL: <razón>`.
+- Éxito (`0`): `OK: checkpoint.note binds tree_size N and root <hex> (V cosignatures verified offline)`.
+- Advertencia (`0`): `WARNING: witness-keys absent: N cosignatures present, none verified`.
+- Fallo (`2`, `3`, `4`, `10`, `17`, `18`): `FAIL: <razón>` por stderr (o JSON en stdout con `--json`).
 
 ---
 
@@ -445,9 +452,9 @@ type Cosignature struct {
     Type       byte // 0x04 Ed25519, 0x06 ML-DSA-44
     KeyID      []byte // 4 bytes (para 0x04 y 0x06)
     Timestamp  []byte // 8 bytes big-endian (solo 0x06)
-    Signature  []byte // 64 bytes (0x04) o 102 bytes (0x06)
+    Signature  []byte // 64 bytes (0x04) o 2420 bytes (0x06, FIPS 204)
     Payload    []byte // payload completo decodado
-    Verified   bool   // solo para 0x04
+    Verified   bool   // para 0x04 y 0x06
 }
 
 type LogVkey struct {
@@ -566,7 +573,7 @@ Una nota con solo cuerpo canónico (3 líneas) y sin líneas de firma:
 - Es **estructuralmente válida** (el cuerpo canónico se parsea correctamente).
 - Pero **no alcanza quórum**: `cosignatures = 0 < 2`.
 - Veredicto: `FAIL: checkpoint.note needs at least 2 witness cosignatures, found 0`.
-- Exit code: 1.
+- Exit code: `17`.
 
 ---
 
@@ -608,12 +615,12 @@ Todos los errores deben ser descriptivos y precedidos por `FAIL:`. Ejemplos obli
 | T11 | Nota sin firmas | Solo cuerpo canónico, 0 líneas de firma | Exit != 0, `FAIL` |
 | T12 | CRLF en checkpoint.note | Líneas terminadas en `\r\n` | Parsear correctamente, normalizar a `\n` |
 | T13 | ML-DSA-44 + Ed25519, solo 1 Ed25519 verifica | 1 cosig ML-DSA-44 + 1 cosig Ed25519 verificada | Exit != 0, `FAIL` (verified=1) |
-| B1 | Firma de log requerida pero ausente | Política con LogVkey, nota sin firma de log | Exit 1, `FAIL` |
-| B1b | Firma de log inválida | Política con LogVkey, firma de log con bytes inválidos | Exit 1, `FAIL` |
-| B2 | Dos witnesses mismo operador | 2 witnesses, mismo operator_id, ambos verifican | Exit 1, `FAIL` (1 operador distinto) |
-| B3 | Origen personalizado aceptado | Origen `mi-empresa/log-1` sin `nexus-zt.log/` | Exit 0, `OK` (si quórum válido) |
+| B1 | Firma de log requerida pero ausente | Política con LogVkey, nota sin firma de log | Exit `18`, `FAIL` |
+| B1b | Firma de log inválida | Política con LogVkey, firma de log con bytes inválidos | Exit `10`, `FAIL` |
+| B2 | Dos witnesses mismo operador | 2 witnesses, mismo operator_id, ambos verifican | Exit `17`, `FAIL` (1 operador distinto) |
+| B3 | Origen personalizado aceptado | Origen `mi-empresa/log-1` sin `nexus-zt.log/` | Exit `0`, `OK` (si quórum válido) |
 | S1 | Clave desde base64 C2SP | Clave pública en base64 C2SP (44 chars) | Decodifica correctamente a 32 bytes |
-| Security | Fail-open con claves provistas | 2 cosignaturas, claves presentes, ninguna verifica | Exit 1, `FAIL` |
+| Security | Fail-open con claves provistas | 2 cosignaturas, claves presentes, ninguna verifica | Exit `17`, `FAIL` |
 
 ---
 
@@ -623,19 +630,19 @@ Todos los errores deben ser descriptivos y precedidos por `FAIL:`. Ejemplos obli
 2. `go vet ./...` no reporta problemas.
 3. `go fmt ./...` no modifica archivos (código ya formateado).
 4. Existen tests unitarios que cubren T1-T13, B1, B1b, B2, B3, S1 y Security.
-5. El CLI acepta `<bundle-dir>`, opcional `[witness-keys-dir]` y `--policy <file>`.
+5. El CLI acepta `<bundle-dir>`, opcional `[witness-keys-dir]`, `--note <file>`, `--witness-keys <dir>`, `--policy <file>` y `--json`, con códigos de salida unificados (`0`, `2`, `3`, `4`, `10`, `17`, `18`).
 6. Todas las salidas de error empiezan por `FAIL:` y son legibles.
 7. El código no importa ningún paquete de NexusZT ni hace llamadas a binarios de NexusZT.
 8. El manejo de UTF-8 respeta el em-dash U+2014 como único prefijo válido de líneas de firma D2.
 9. El comportamiento por defecto ante ambigüedad es fallar cerrado (fail-closed).
 10. La normalización de CRLF a LF se aplica antes de cualquier parseo.
-11. Los payloads se clasifican estrictamente por longitud (68, 64, 114 bytes).
+11. Los payloads se clasifican estrictamente por longitud (68, 64, 2432 bytes).
 12. La firma de log se verifica cuando la política declara un LogVkey (B1).
 13. El quórum se cuenta por operadores distintos, no por witness_ids (B2).
 14. Los orígenes no-legacy declarados en política se aceptan (B3).
 15. Las claves públicas aceptan hex o base64 C2SP (S1).
 16. El origen legacy parsea OK y se marca IsLegacy (S3).
-17. El fail-open está corregido: claves provistas pero ninguna verifica => exit 1.
+17. El fail-open está corregido: claves provistas pero ninguna verifica => exit `17`.
 
 ---
 

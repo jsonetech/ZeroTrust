@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "d2note-verify"
+version = "1.0.0"
+description = "Independent offline D2/C2SP checkpoint note verifier (Ed25519 + ML-DSA-44 FIPS 204)"
+requires-python = ">=3.11"
+dependencies = [
+    "cryptography>=42.0",
+    "dilithium-py>=1.3.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+verify-d2 = "d2note.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
