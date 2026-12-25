@@ -210,6 +210,7 @@ public static class Program
             };
         }
 
+        BundleVerification? bundleRes = null;
         if (rootBin is not null && treeSizeJson.HasValue && leafIndexJson.HasValue)
         {
             try
@@ -228,6 +229,10 @@ public static class Program
             {
                 return Fail(Quorum.ExitFormat, ex.Message);
             }
+            var (bRes, bCode, bErr) = Bundle.VerifyBundleArtifacts(opts.BundleDir!, leafIndexJson.Value, treeSizeJson.Value, note.Root);
+            if (bErr is not null)
+                return Fail(bCode, bErr);
+            bundleRes = bRes;
         }
 
         var keysProvided = false;
@@ -257,7 +262,14 @@ public static class Program
             return Fail(Quorum.ClassifyError(ex.Message), ex.Message);
         }
 
-        return Quorum.Verify(note, policy, note.LogSignatureVerified, keysProvided);
+        var verdict = Quorum.Verify(note, policy, note.LogSignatureVerified, keysProvided);
+        if (bundleRes is not null)
+        {
+            verdict.MerkleVerified = bundleRes.MerkleVerified;
+            verdict.ReceiptVerified = bundleRes.ReceiptVerified;
+            verdict.TsaStatus = bundleRes.TsaStatus;
+        }
+        return verdict;
     }
 
     private static VerdictOutput Fail(int code, string msg) => new()

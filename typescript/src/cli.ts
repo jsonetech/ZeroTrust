@@ -18,6 +18,7 @@ import {
   readWitnessKeysDir,
   splitNoteLines,
   validateLeafIndex,
+  verifyBundleArtifacts,
   verifyQuorum,
   verifyRootAgainstJson,
 } from "./d2note/index.js";
@@ -153,6 +154,9 @@ export function run(opts: CliOptions): VerdictOutput {
     };
   }
 
+  let merkleVerified = false;
+  let receiptVerified = false;
+  let tsaStatus: string | undefined;
   if (rootBin !== undefined && treeSizeJson !== undefined && leafIndexJson !== undefined) {
     try {
       verifyRootAgainstJson(note, rootBin, treeSizeJson);
@@ -164,6 +168,13 @@ export function run(opts: CliOptions): VerdictOutput {
     } catch (e) {
       return fail(EXIT_FORMAT, (e as Error).message);
     }
+    const bundleCheck = verifyBundleArtifacts(opts.bundleDir!, leafIndexJson, treeSizeJson, note.root);
+    if (bundleCheck.error) {
+      return fail(bundleCheck.exitCode, bundleCheck.error);
+    }
+    merkleVerified = bundleCheck.result.merkleVerified;
+    receiptVerified = bundleCheck.result.receiptVerified;
+    tsaStatus = bundleCheck.result.tsaStatus;
   }
 
   let keysProvided = false;
@@ -187,7 +198,11 @@ export function run(opts: CliOptions): VerdictOutput {
     return fail(classifyError(msg), msg);
   }
 
-  return verifyQuorum(note, policy, note.logSignatureVerified, keysProvided);
+  const verdict = verifyQuorum(note, policy, note.logSignatureVerified, keysProvided);
+  if (merkleVerified) verdict.merkle_verified = true;
+  if (receiptVerified) verdict.receipt_verified = true;
+  if (tsaStatus) verdict.tsa_status = tsaStatus;
+  return verdict;
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));

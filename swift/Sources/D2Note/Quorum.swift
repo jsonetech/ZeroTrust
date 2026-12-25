@@ -11,6 +11,9 @@ public struct VerdictOutput: Encodable {
     public let verified: Int
     public let legacy: Bool
     public let log_verified: Bool
+    public let merkle_verified: Bool
+    public let receipt_verified: Bool
+    public let tsa_status: String?
     public let message: String
 
     public init(
@@ -24,6 +27,9 @@ public struct VerdictOutput: Encodable {
         verified: Int,
         legacy: Bool,
         log_verified: Bool,
+        merkle_verified: Bool = false,
+        receipt_verified: Bool = false,
+        tsa_status: String? = nil,
         message: String
     ) {
         self.ok = ok
@@ -36,6 +42,9 @@ public struct VerdictOutput: Encodable {
         self.verified = verified
         self.legacy = legacy
         self.log_verified = log_verified
+        self.merkle_verified = merkle_verified
+        self.receipt_verified = receipt_verified
+        self.tsa_status = tsa_status
         self.message = message
     }
 }

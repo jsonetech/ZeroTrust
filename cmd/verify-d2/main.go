@@ -38,9 +38,12 @@ type VerdictOutput struct {
 	Root        string   `json:"root,omitempty"`
 	Cosigs      int      `json:"cosignatures"`
 	Verified    int      `json:"verified"`
-	Legacy      bool     `json:"legacy,omitempty"`
-	LogVerified bool     `json:"log_verified,omitempty"`
-	Message     string   `json:"message"`
+	Legacy          bool     `json:"legacy,omitempty"`
+	LogVerified     bool     `json:"log_verified,omitempty"`
+	MerkleVerified  bool     `json:"merkle_verified,omitempty"`
+	ReceiptVerified bool     `json:"receipt_verified,omitempty"`
+	TSAStatus       string   `json:"tsa_status,omitempty"`
+	Message         string   `json:"message"`
 }
 
 type cliOptions struct {
@@ -220,12 +223,18 @@ func run(opts cliOptions) VerdictOutput {
 		}
 	}
 
+	var bundleRes d2note.BundleVerification
 	if cpJSON != nil {
 		if err := d2note.VerificarRootContraJSON(note, rootBin, cpJSON.TreeSize); err != nil {
 			return failVerdict(ExitCrypto, err.Error())
 		}
 		if err := d2note.LeafIndexValido(cpJSON.LeafIndex, cpJSON.TreeSize); err != nil {
 			return failVerdict(ExitFormat, err.Error())
+		}
+		var bCode int
+		bundleRes, bCode, err = d2note.VerifyBundleArtifacts(opts.bundleDir, cpJSON.LeafIndex, cpJSON.TreeSize, note.Root)
+		if err != nil {
+			return failVerdict(bCode, err.Error())
 		}
 	}
 
@@ -284,10 +293,13 @@ func run(opts cliOptions) VerdictOutput {
 		Origin:      note.Origin,
 		TreeSize:    note.TreeSize,
 		Root:        hex.EncodeToString(note.Root),
-		Cosigs:      note.CosignaturasDistintas(),
-		Verified:    note.CosignaturasVerificadas(),
-		LogVerified: note.LogSignatureVerified,
-		Message:     veredicto,
+		Cosigs:          note.CosignaturasDistintas(),
+		Verified:        note.CosignaturasVerificadas(),
+		LogVerified:     note.LogSignatureVerified,
+		MerkleVerified:  bundleRes.MerkleVerified,
+		ReceiptVerified: bundleRes.ReceiptVerified,
+		TSAStatus:       bundleRes.TSAStatus,
+		Message:         veredicto,
 	}
 }
 

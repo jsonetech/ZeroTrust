@@ -21,6 +21,9 @@ export interface VerdictOutput {
   verified: number;
   legacy?: boolean;
   log_verified?: boolean;
+  merkle_verified?: boolean;
+  receipt_verified?: boolean;
+  tsa_status?: string;
   message: string;
 }
 
