@@ -8,15 +8,28 @@ import (
 
 // Veredicto representa el resultado de la verificación.
 type Veredicto struct {
-	Mensaje   string
-	ExitCode  int
-	Tipo      string // "OK", "WARNING", "FAIL"
+	Mensaje  string
+	ExitCode int
+	Tipo     string // "OK", "WARNING", "FAIL"
 }
 
 // VerificarQuorum aplica las reglas de quórum 2-of-3 y devuelve el veredicto.
-func VerificarQuorum(note *CheckpointNote) (veredicto string, exitCode int, err error) {
+// policy puede ser nil (modo sin política: compatibilidad previa).
+// logSignatureVerified indica si la firma del log se verificó correctamente (B1).
+// keysProvided indica si se proporcionaron claves de testigo (para el fix de fail-open).
+func VerificarQuorum(note *CheckpointNote, policy *Policy, logSignatureVerified bool, keysProvided bool) (veredicto string, exitCode int, err error) {
 	cosigs := note.CosignaturasDistintas()
 	verified := note.CosignaturasVerificadas()
+
+	// B1: si la política declara una clave de log, la firma del log debe estar verificada.
+	if policy != nil && policy.LogVkeyForOrigin(note.Origin) != nil && !logSignatureVerified {
+		return "", 1, errors.New("log checkpoint signature required but not verified")
+	}
+
+	// Security fix: fail-open cuando cosigs >= 2 && verified == 0 con claves proporcionadas.
+	if cosigs >= 2 && verified == 0 && keysProvided {
+		return "", 1, errors.New("at least 2 witness cosignatures must verify with witness-keys, verified 0 (keys provided but none verified)")
+	}
 
 	if cosigs >= 2 && verified >= 2 {
 		rootHex := hex.EncodeToString(note.Root)
@@ -25,7 +38,7 @@ func VerificarQuorum(note *CheckpointNote) (veredicto string, exitCode int, err 
 
 	if cosigs >= 2 && verified == 0 {
 		// WARNING solo si no hay witness-keys disponibles (ninguna cosignatura pudo verificarse por falta de claves)
-		return "WARNING: witness-keys/ absent: " + itoa(uint64(cosigs)) + " cosignatures present, none verified", 0, nil
+		return "WARNING: witness-keys absent: " + itoa(uint64(cosigs)) + " cosignatures present, none verified", 0, nil
 	}
 
 	if cosigs >= 2 && verified >= 1 && verified < 2 {

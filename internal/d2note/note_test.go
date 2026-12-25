@@ -118,11 +118,11 @@ func TestT1_NotaD2Valida2of3Verificados(t *testing.T) {
 		t.Fatalf("ParseNotaD2: %v", err)
 	}
 
-	if err := ProcesarFirmas(note, lineasFirma(noteText), witnessKeys); err != nil {
+	if err := ProcesarFirmas(note, lineasFirma(noteText), policyFromKeys(witnessKeys)); err != nil {
 		t.Fatalf("ProcesarFirmas: %v", err)
 	}
 
-	veredicto, exitCode, err := VerificarQuorum(note)
+	veredicto, exitCode, err := VerificarQuorum(note, policyFromKeys(witnessKeys), note.LogSignatureVerified, true)
 	if err != nil {
 		t.Fatalf("VerificarQuorum error: %v", err)
 	}
@@ -157,11 +157,11 @@ func TestT2_TresCosignaturasDosClavesVerifican(t *testing.T) {
 		t.Fatalf("ParseNotaD2: %v", err)
 	}
 
-	if err := ProcesarFirmas(note, lineasFirma(noteText), witnessKeys); err != nil {
+	if err := ProcesarFirmas(note, lineasFirma(noteText), policyFromKeys(witnessKeys)); err != nil {
 		t.Fatalf("ProcesarFirmas: %v", err)
 	}
 
-	veredicto, exitCode, err := VerificarQuorum(note)
+	veredicto, exitCode, err := VerificarQuorum(note, policyFromKeys(witnessKeys), note.LogSignatureVerified, true)
 	if err != nil {
 		t.Fatalf("VerificarQuorum error: %v", err)
 	}
@@ -180,7 +180,7 @@ func TestT3_QuorumInsuficiente1Verificada(t *testing.T) {
 	mensaje := []byte(origin + "\n7\n" + rootB64 + "\n")
 
 	wkDir := t.TempDir()
-	_, _, sigA := registrarTestigo(t, "w-a", 0x04, mensaje, wkDir)  // w-a tiene clave y verifica
+	_, _, sigA := registrarTestigo(t, "w-a", 0x04, mensaje, wkDir) // w-a tiene clave y verifica
 	_, _, sigB := registrarTestigo(t, "w-b", 0x04, mensaje, "")    // w-b sin clave
 
 	noteText := construirNotaD2(origin, 7, rootB64, []string{"w-a " + sigA, "w-b " + sigB})
@@ -194,11 +194,11 @@ func TestT3_QuorumInsuficiente1Verificada(t *testing.T) {
 		t.Fatalf("ParseNotaD2: %v", err)
 	}
 
-	if err := ProcesarFirmas(note, lineasFirma(noteText), witnessKeys); err != nil {
+	if err := ProcesarFirmas(note, lineasFirma(noteText), policyFromKeys(witnessKeys)); err != nil {
 		t.Fatalf("ProcesarFirmas: %v", err)
 	}
 
-	_, exitCode, err := VerificarQuorum(note)
+	_, exitCode, err := VerificarQuorum(note, policyFromKeys(witnessKeys), note.LogSignatureVerified, true)
 	if err == nil {
 		t.Fatal("esperado error de quórum insuficiente")
 	}
@@ -229,7 +229,7 @@ func TestT4_SinWitnessKeysWarning(t *testing.T) {
 		t.Fatalf("ProcesarFirmas: %v", err)
 	}
 
-	veredicto, exitCode, err := VerificarQuorum(note)
+	veredicto, exitCode, err := VerificarQuorum(note, nil, false, false)
 	if err != nil {
 		t.Fatalf("VerificarQuorum error: %v", err)
 	}
@@ -270,14 +270,11 @@ func TestT6_OrigenLegacy(t *testing.T) {
 	noteText := origin + "\n0\n" + base64.StdEncoding.EncodeToString(make([]byte, 32)) + "\n"
 
 	note, err := ParseNotaD2(noteText)
-	if err == nil {
-		t.Fatal("esperado error para origen legacy")
+	if err != nil {
+		t.Fatalf("ParseNotaD2 legacy no debe fallar: %v", err)
 	}
 	if !note.IsLegacy {
 		t.Fatal("IsLegacy debería ser true")
-	}
-	if !strings.Contains(err.Error(), "legacy") {
-		t.Fatalf("esperado error legacy, obtuvo: %v", err)
 	}
 }
 
@@ -299,7 +296,7 @@ func TestT7_SinSeparadorEnBlanco(t *testing.T) {
 	}
 
 	witnessKeys, _ := LeerClavesWitness(wkDir)
-	if err := ProcesarFirmas(note, lineasFirma(noteText), witnessKeys); err == nil {
+	if err := ProcesarFirmas(note, lineasFirma(noteText), policyFromKeys(witnessKeys)); err == nil {
 		t.Fatal("esperado error: falta separador en blanco")
 	}
 }
@@ -322,7 +319,7 @@ func TestT8_PrefijoGuionGuionEnNotaD2(t *testing.T) {
 	}
 
 	witnessKeys, _ := LeerClavesWitness(wkDir)
-	if err := ProcesarFirmas(note, lineasFirma(noteText), witnessKeys); err == nil {
+	if err := ProcesarFirmas(note, lineasFirma(noteText), policyFromKeys(witnessKeys)); err == nil {
 		t.Fatal("esperado error: prefijo -- invalido en nota D2")
 	}
 }
@@ -381,7 +378,7 @@ func TestT10_DuplicadoWitnessID(t *testing.T) {
 		t.Fatalf("ParseNotaD2: %v", err)
 	}
 
-	if err := ProcesarFirmas(note, lineasFirma(noteText), witnessKeys); err != nil {
+	if err := ProcesarFirmas(note, lineasFirma(noteText), policyFromKeys(witnessKeys)); err != nil {
 		t.Fatalf("ProcesarFirmas: %v", err)
 	}
 
@@ -389,7 +386,7 @@ func TestT10_DuplicadoWitnessID(t *testing.T) {
 		t.Fatalf("esperado 1 cosignatura distinta, obtuvo %d", note.CosignaturasDistintas())
 	}
 
-	_, exitCode, err := VerificarQuorum(note)
+	_, exitCode, err := VerificarQuorum(note, policyFromKeys(witnessKeys), note.LogSignatureVerified, true)
 	if err == nil {
 		t.Fatal("esperado error: solo 1 cosignatura distinta (< 2)")
 	}
@@ -416,7 +413,7 @@ func TestT11_NotaSinFirmas(t *testing.T) {
 		t.Fatalf("ProcesarFirmas sin firmas: %v", err)
 	}
 
-	_, exitCode, err := VerificarQuorum(note)
+	_, exitCode, err := VerificarQuorum(note, nil, false, false)
 	if err == nil {
 		t.Fatal("esperado error: necesita al menos 2 cosignaturas")
 	}
@@ -450,11 +447,11 @@ func TestT12_CRLFEnCheckpointNote(t *testing.T) {
 
 	witnessKeys, _ := LeerClavesWitness(wkDir)
 
-	if err := ProcesarFirmas(note, lineasFirma(noteText), witnessKeys); err != nil {
+	if err := ProcesarFirmas(note, lineasFirma(noteText), policyFromKeys(witnessKeys)); err != nil {
 		t.Fatalf("ProcesarFirmas con CRLF: %v", err)
 	}
 
-	veredicto, exitCode, err := VerificarQuorum(note)
+	veredicto, exitCode, err := VerificarQuorum(note, policyFromKeys(witnessKeys), note.LogSignatureVerified, true)
 	if err != nil {
 		t.Fatalf("VerificarQuorum: %v", err)
 	}
@@ -473,7 +470,7 @@ func TestT13_MLDSA44PlusEd25519SoloUnoVerifica(t *testing.T) {
 	mensaje := []byte(origin + "\n4\n" + rootB64 + "\n")
 
 	wkDir := t.TempDir()
-	_, _, sigMLDSA := registrarTestigo(t, "w-ml", 0x06, mensaje, "")
+	_, _, sigMLDSA := registrarTestigo(t, "w-ml", 0x06, mensaje, wkDir)
 	_, _, sigEd := registrarTestigo(t, "w-ed", 0x04, mensaje, wkDir)
 
 	noteText := construirNotaD2(origin, 4, rootB64, []string{"w-ml " + sigMLDSA, "w-ed " + sigEd})
@@ -487,7 +484,7 @@ func TestT13_MLDSA44PlusEd25519SoloUnoVerifica(t *testing.T) {
 		t.Fatalf("ParseNotaD2: %v", err)
 	}
 
-	if err := ProcesarFirmas(note, lineasFirma(noteText), witnessKeys); err != nil {
+	if err := ProcesarFirmas(note, lineasFirma(noteText), policyFromKeys(witnessKeys)); err != nil {
 		t.Fatalf("ProcesarFirmas: %v", err)
 	}
 
@@ -498,7 +495,7 @@ func TestT13_MLDSA44PlusEd25519SoloUnoVerifica(t *testing.T) {
 		t.Fatalf("esperado 1 cosignatura verificada, obtuvo %d", note.CosignaturasVerificadas())
 	}
 
-	_, exitCode, err := VerificarQuorum(note)
+	_, exitCode, err := VerificarQuorum(note, policyFromKeys(witnessKeys), note.LogSignatureVerified, true)
 	if err == nil {
 		t.Fatal("esperado error: verified=1 < 2")
 	}
@@ -581,5 +578,249 @@ func TestLeerClavesWitnessIgnoraInvalidos(t *testing.T) {
 	}
 	if _, ok := claves["nota"]; ok {
 		t.Fatal("archivo no .hex debería ser ignorado")
+	}
+}
+
+// policyFromKeys construye un *Policy a partir de un map de witness_id → clave pública.
+// Cada witness recibe un operador sintético "op-<wid>" para probar el dedupe por operador (B2).
+func policyFromKeys(keys map[string][]byte) *Policy {
+	p := &Policy{}
+	for wid, pk := range keys {
+		p.Witnesses = append(p.Witnesses, WitnessPolicy{
+			Name:      wid,
+			Operator:  "op-" + wid,
+			PublicKey: pk,
+		})
+	}
+	return p
+}
+
+// TestB1_LogSignatureRequerida: política con LogVkey, nota sin firma del log => exit 1.
+func TestB1_LogSignatureRequerida(t *testing.T) {
+	root := make([]byte, 32)
+	for i := range root {
+		root[i] = byte(i)
+	}
+	rootB64 := base64.StdEncoding.EncodeToString(root)
+	origin := "nexus-zt.log/" + hex.EncodeToString(root)
+	mensaje := []byte(origin + "\n5\n" + rootB64 + "\n")
+
+	wkDir := t.TempDir()
+	_, _, sigA := registrarTestigo(t, "w-a", 0x04, mensaje, wkDir)
+	_, _, sigB := registrarTestigo(t, "w-b", 0x04, mensaje, wkDir)
+
+	noteText := construirNotaD2(origin, 5, rootB64, []string{"w-a " + sigA, "w-b " + sigB})
+	dir := crearBundleTemp(t, noteText, 5, root, 3)
+
+	noteTextFromFile, _ := os.ReadFile(filepath.Join(dir, "checkpoint.note"))
+	note, err := ParseNotaD2(string(noteTextFromFile))
+	if err != nil {
+		t.Fatalf("ParseNotaD2: %v", err)
+	}
+
+	witnessKeys, _ := LeerClavesWitness(wkDir)
+	policy := policyFromKeys(witnessKeys)
+	// Agregar LogVkey para el origen (B1 requiere firma del log).
+	logPub := make([]byte, 32)
+	for i := range logPub {
+		logPub[i] = 0x42
+	}
+	policy.LogVkeys = append(policy.LogVkeys, LogVkey{
+		Origin:    origin,
+		KeyID:     DerivarKeyID(origin, 0x01, logPub),
+		PublicKey: logPub,
+	})
+
+	if err := ProcesarFirmas(note, lineasFirma(noteText), policy); err != nil {
+		t.Fatalf("ProcesarFirmas: %v", err)
+	}
+
+	_, exitCode, err := VerificarQuorum(note, policy, false, true)
+	if err == nil {
+		t.Fatal("esperado error: firma del log requerida")
+	}
+	if exitCode != 1 {
+		t.Fatalf("esperado exit 1, obtuvo %d", exitCode)
+	}
+}
+
+// TestB1b_FirmaLogInvalida: firma del log con bytes inválidos => ProcesarFirmas falla.
+func TestB1b_FirmaLogInvalida(t *testing.T) {
+	root := make([]byte, 32)
+	rootB64 := base64.StdEncoding.EncodeToString(root)
+	origin := "nexus-zt.log/" + hex.EncodeToString(root)
+	// Payload inválido de 68 bytes (key_id + signature).
+	payloadInvalido := make([]byte, 68)
+	for i := range payloadInvalido {
+		payloadInvalido[i] = byte(i)
+	}
+	payloadB64 := base64.StdEncoding.EncodeToString(payloadInvalido)
+
+	noteText := construirNotaD2(origin, 3, rootB64, []string{origin + " " + payloadB64})
+	note, err := ParseNotaD2(noteText)
+	if err != nil {
+		t.Fatalf("ParseNotaD2: %v", err)
+	}
+
+	logPub := make([]byte, 32)
+	policy := &Policy{
+		LogVkeys: []LogVkey{
+			{Origin: origin, KeyID: DerivarKeyID(origin, 0x01, logPub), PublicKey: logPub},
+		},
+	}
+
+	if err := ProcesarFirmas(note, lineasFirma(noteText), policy); err == nil {
+		t.Fatal("esperado error: firma del log inválida")
+	}
+}
+
+// TestB2_DosWitnessesMismoOperador: dos witness_ids con el mismo operador => 1 operador distinto => exit 1.
+func TestB2_DosWitnessesMismoOperador(t *testing.T) {
+	root := make([]byte, 32)
+	for i := range root {
+		root[i] = byte(i)
+	}
+	rootB64 := base64.StdEncoding.EncodeToString(root)
+	origin := "nexus-zt.log/" + hex.EncodeToString(root)
+	mensaje := []byte(origin + "\n7\n" + rootB64 + "\n")
+
+	wkDir := t.TempDir()
+	_, _, sigA := registrarTestigo(t, "w-a", 0x04, mensaje, wkDir)
+	_, _, sigB := registrarTestigo(t, "w-b", 0x04, mensaje, wkDir)
+
+	noteText := construirNotaD2(origin, 7, rootB64, []string{"w-a " + sigA, "w-b " + sigB})
+	dir := crearBundleTemp(t, noteText, 7, root, 2)
+
+	noteTextFromFile, _ := os.ReadFile(filepath.Join(dir, "checkpoint.note"))
+	note, err := ParseNotaD2(string(noteTextFromFile))
+	if err != nil {
+		t.Fatalf("ParseNotaD2: %v", err)
+	}
+
+	witnessKeys, _ := LeerClavesWitness(wkDir)
+	// Ambos witnesses comparten el mismo operador (B2: dedupe por operador).
+	policy := &Policy{
+		Witnesses: []WitnessPolicy{
+			{Name: "w-a", Operator: "op-compartido", PublicKey: witnessKeys["w-a"]},
+			{Name: "w-b", Operator: "op-compartido", PublicKey: witnessKeys["w-b"]},
+		},
+	}
+
+	if err := ProcesarFirmas(note, lineasFirma(noteText), policy); err != nil {
+		t.Fatalf("ProcesarFirmas: %v", err)
+	}
+
+	if note.CosignaturasDistintas() != 1 {
+		t.Fatalf("esperado 1 operador distinto, obtuvo %d", note.CosignaturasDistintas())
+	}
+
+	_, exitCode, err := VerificarQuorum(note, policy, false, true)
+	if err == nil {
+		t.Fatal("esperado error: solo 1 operador distinto (< 2)")
+	}
+	if exitCode != 1 {
+		t.Fatalf("esperado exit 1, obtuvo %d", exitCode)
+	}
+}
+
+// TestB3_OrigenCustomAceptado: origen no nexus-zt.log/ se acepta (B3).
+func TestB3_OrigenCustomAceptado(t *testing.T) {
+	rootB64 := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	noteText := "mi-empresa/log-1\n42\n" + rootB64 + "\n"
+
+	note, err := ParseNotaD2(noteText)
+	if err != nil {
+		t.Fatalf("origen custom debería ser aceptado: %v", err)
+	}
+	if note.IsLegacy {
+		t.Fatal("origen custom no debería ser legacy")
+	}
+	if note.Origin != "mi-empresa/log-1" {
+		t.Fatalf("origen debería ser 'mi-empresa/log-1', obtuvo %q", note.Origin)
+	}
+}
+
+// TestS1_ClaveDesdeBase64C2SP: clave pública desde base64 C2SP (S1).
+func TestS1_ClaveDesdeBase64C2SP(t *testing.T) {
+	clave := make([]byte, 32)
+	for i := range clave {
+		clave[i] = byte(i)
+	}
+	b64 := base64.StdEncoding.EncodeToString(clave)
+
+	decodida, err := ClavePublicaDesdeHexOBase64(b64)
+	if err != nil {
+		t.Fatalf("base64 C2SP debería decodificarse: %v", err)
+	}
+	if string(decodida) != string(clave) {
+		t.Fatal("clave decodificada no coincide")
+	}
+
+	// Hex sigue funcionando.
+	hexStr := hex.EncodeToString(clave)
+	decodida2, err := ClavePublicaDesdeHexOBase64(hexStr)
+	if err != nil {
+		t.Fatalf("hex debería decodificarse: %v", err)
+	}
+	if string(decodida2) != string(clave) {
+		t.Fatal("clave hex decodificada no coincide")
+	}
+}
+
+// TestSecurity_FailOpenConClaves: cosigs>=2, verified=0, claves provistas => exit 1 (fail-open fix).
+func TestSecurity_FailOpenConClaves(t *testing.T) {
+	root := make([]byte, 32)
+	for i := range root {
+		root[i] = byte(i)
+	}
+	origin := "nexus-zt.log/" + hex.EncodeToString(root)
+	rootB64 := base64.StdEncoding.EncodeToString(root)
+
+	wkDir := t.TempDir()
+	// Generar claves pero firmar con clave distinta (ninguna cosignatura verificará).
+	pubA, privA, _ := ed25519.GenerateKey(nil)
+	pubB, _, _ := ed25519.GenerateKey(nil)
+	sigA := ed25519.Sign(privA, []byte("otro-mensaje")) // firma inválida para este mensaje
+	sigB := make([]byte, 64)                            // bytes aleatorios: no verificará
+	for i := range sigB {
+		sigB[i] = byte(i)
+	}
+
+	if err := os.WriteFile(filepath.Join(wkDir, "w-a.hex"), []byte(hex.EncodeToString(pubA)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wkDir, "w-b.hex"), []byte(hex.EncodeToString(pubB)), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	payloadA := base64.StdEncoding.EncodeToString(sigA)
+	payloadB := base64.StdEncoding.EncodeToString(sigB)
+
+	noteText := construirNotaD2(origin, 9, rootB64, []string{"w-a " + payloadA, "w-b " + payloadB})
+	dir := crearBundleTemp(t, noteText, 9, root, 4)
+
+	noteTextFromFile, _ := os.ReadFile(filepath.Join(dir, "checkpoint.note"))
+	note, err := ParseNotaD2(string(noteTextFromFile))
+	if err != nil {
+		t.Fatalf("ParseNotaD2: %v", err)
+	}
+
+	witnessKeys, _ := LeerClavesWitness(wkDir)
+	policy := policyFromKeys(witnessKeys)
+
+	if err := ProcesarFirmas(note, lineasFirma(noteText), policy); err != nil {
+		t.Fatalf("ProcesarFirmas: %v", err)
+	}
+
+	if note.CosignaturasVerificadas() != 0 {
+		t.Fatalf("esperado 0 verificadas, obtuvo %d", note.CosignaturasVerificadas())
+	}
+
+	_, exitCode, err := VerificarQuorum(note, policy, false, true)
+	if err == nil {
+		t.Fatal("esperado error: claves provistas pero ninguna verifica (fail-open)")
+	}
+	if exitCode != 1 {
+		t.Fatalf("esperado exit 1, obtuvo %d", exitCode)
 	}
 }
