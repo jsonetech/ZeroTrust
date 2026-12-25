@@ -50,7 +50,7 @@ The repository needs an external verifier client (independent of NexusZT Rust co
 | T-05 | Implement cmd/verify-d2/main.go CLI | done | CLI entrypoint, exit codes, output messages |
 | T-06 | Implement internal/d2note/note_test.go covering T1-T13 | done | All T1-T13 pass |
 | T-07 | Run go build, go vet, go test; fix failures | done | All green |
-| T-08 | Create work-unit commit(s) on feature branch | pending | Commit identity recorded below |
+| T-08 | Create work-unit commit(s) on feature branch | done | Commit 18f0585 on feature/cliente-verificador-go-d2-c2sp; merged to main as 7b5ff7e |
 
 ## Progress / Verification Evidence
 - Feature document created before first source write.
@@ -68,4 +68,4 @@ The repository needs an external verifier client (independent of NexusZT Rust co
 - T-08: pendiente por decisión del usuario (no se creó commit; política ordinaria del repositorio).
 
 ## Next Step
-Esperar decisión del usuario sobre T-08 (work-unit commit en feature branch). Los tests T1-T13, build y vet están verdes.
+Todas las tareas T-01 a T-08 están completas. Caracteristica cerrada: verificador D2/C2SP offline en Go implementado, testeado (T1-T13 PASS, 17 tests), go build/vet verdes, commiteado y mergeado a main. No hay pasos pendientes.
