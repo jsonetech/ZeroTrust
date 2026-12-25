@@ -196,11 +196,11 @@ public enum D2NoteBundle {
             merkleVerified = true
         }
 
-        var tsaStatus = "absent"
-        if let items = try? fm.contentsOfDirectory(atPath: bundleDir),
-           items.contains(where: { $0.hasPrefix("token-") && $0.hasSuffix(".tsr") }) {
-            tsaStatus = "present_unverified"
+        let tsaCheck = D2NoteTsa.verifyBundleTsaTokens(bundleDir: bundleDir, expectedData: root)
+        if let err = tsaCheck.error {
+            return (nil, tsaCheck.exitCode, err)
         }
+        let tsaStatus = tsaCheck.status
         return (BundleVerification(merkleVerified: merkleVerified, receiptVerified: receiptVerified, tsaStatus: tsaStatus), 0, nil)
     }
 }

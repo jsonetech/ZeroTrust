@@ -232,8 +232,10 @@ public static class Bundle
             res.MerkleVerified = true;
         }
 
-        if (Directory.GetFiles(bundleDir, "token-*.tsr").Length > 0)
-            res.TsaStatus = "present_unverified";
+        var (tsaStatus, tsaCode, tsaErr) = Tsa.VerifyBundleTsaTokens(bundleDir, root);
+        if (tsaErr is not null)
+            return (res, tsaCode, tsaErr);
+        res.TsaStatus = tsaStatus;
 
         return (res, 0, null);
     }

@@ -203,15 +203,11 @@ public final class Bundle {
             return new BundleCheckOutcome(null, Quorum.EXIT_CRYPTO, e.getMessage());
         }
 
-        String tsaStatus = "absent";
-        try (Stream<Path> list = Files.list(bdir)) {
-            if (list.anyMatch(p -> {
-                String n = p.getFileName().toString();
-                return n.startsWith("token-") && n.endsWith(".tsr");
-            })) {
-                tsaStatus = "present_unverified";
-            }
-        } catch (IOException ignored) {}
+        Tsa.TsaOutcome tsaOut = Tsa.verifyBundleTsaTokens(bdir, root);
+        if (tsaOut.error() != null) {
+            return new BundleCheckOutcome(null, tsaOut.exitCode(), tsaOut.error());
+        }
+        String tsaStatus = tsaOut.status();
 
         return new BundleCheckOutcome(new BundleVerification(merkleVerified, receiptVerified, tsaStatus), 0, null);
     }

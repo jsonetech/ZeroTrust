@@ -2,6 +2,7 @@
 #include "d2note/crypto.h"
 #include "d2note/json_mini.h"
 #include "d2note/quorum.h"
+#include "d2note/tsa.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -323,18 +324,12 @@ int d2note_verify_bundle_artifacts(
 
     free(rebuilt);
 
-    DIR *d = opendir(bundle_dir);
-    if (d) {
-        struct dirent *ent;
-        while ((ent = readdir(d)) != NULL) {
-            size_t nlen = strlen(ent->d_name);
-            if (nlen >= 10 && strncmp(ent->d_name, "token-", 6) == 0 && strcmp(ent->d_name + nlen - 4, ".tsr") == 0) {
-                out->tsa_status = "present_unverified";
-                break;
-            }
-        }
-        closedir(d);
+    const char *tsa_status = "absent";
+    int tsa_rc = d2note_verify_bundle_tsa_tokens(bundle_dir, expected_root, 32, &tsa_status, err, err_cap);
+    if (tsa_rc != 0) {
+        return tsa_rc;
     }
+    out->tsa_status = tsa_status;
 
     return 0;
 }

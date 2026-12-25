@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .crypto import is_zero_key, verify_ed25519
+from .tsa import verify_bundle_tsa_tokens
 
 RECEIPT_V12_DOMAIN = b"nexus-acp/receipt/v1.2\x00"
 _LOWER_HEX_RE = re.compile(r"^[0-9a-f]+$")
@@ -165,7 +166,9 @@ def verify_bundle_artifacts(
             return res, 10, "Merkle inclusion proof verification failed"
         res.merkle_verified = True
 
-    if any(bdir.glob("token-*.tsr")):
-        res.tsa_status = "present_unverified"
+    tsa_status, tsa_code, tsa_err = verify_bundle_tsa_tokens(bundle_dir, root)
+    if tsa_err is not None:
+        return res, tsa_code, tsa_err
+    res.tsa_status = tsa_status
 
     return res, 0, None
