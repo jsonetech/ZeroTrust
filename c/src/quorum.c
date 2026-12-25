@@ -79,7 +79,7 @@ int d2note_classify_error(const char *msg) {
     if (strstr(msg, "log checkpoint signature required") || strstr(msg, "log signature required but no log key")) {
         return D2NOTE_EXIT_POLICY;
     }
-    if (strstr(msg, "log signature invalid") || strstr(msg, "root differs")) {
+    if (strstr(msg, "log signature invalid") || strstr(msg, "key_id mismatch") || strstr(msg, "root differs")) {
         return D2NOTE_EXIT_CRYPTO;
     }
     if (strstr(msg, "at least 2 witness cosignatures") || strstr(msg, "needs at least 2 witness cosignatures")) {

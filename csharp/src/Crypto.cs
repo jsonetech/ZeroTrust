@@ -11,10 +11,12 @@ public static class Crypto
     public const char EmDash = '\u2014';
     public const int Ed25519PublicKeySize = 32;
     public const int Ed25519SignatureSize = 64;
+    public const int Ed25519CosigPayloadSize = 4 + 8 + Ed25519SignatureSize; // 76
     public const int LogSignaturePayloadSize = 68;
     public const int MlDsa44PublicKeySize = 1312;
     public const int MlDsa44SignatureSize = 2420;
     public const int MlDsa44PayloadSize = 4 + 8 + MlDsa44SignatureSize; // 2432
+    public const string CosignatureDomain = "cosignature/v1";
 
     public const byte PayloadTypeLog = 0x01;
     public const byte PayloadTypeEd25519 = 0x04;
@@ -33,6 +35,33 @@ public static class Crypto
         Buffer.BlockCopy(publicKey, 0, input, nameBytes.Length + 2, publicKey.Length);
         var hash = SHA256.HashData(input);
         return hash[..4];
+    }
+
+    public static bool KeyIdEqual(byte[] got, byte[] expected) =>
+        got.Length == 4 && expected.Length == 4 && CryptographicOperations.FixedTimeEquals(got, expected);
+
+    public static bool IsZeroKey(byte[] pub)
+    {
+        byte acc = 0;
+        foreach (var b in pub) acc |= b;
+        return acc == 0;
+    }
+
+    public static byte[] BuildCosignatureMessage(ulong timestamp, byte[] canonicalText)
+    {
+        var prefix = Encoding.UTF8.GetBytes($"{CosignatureDomain}\ntime {timestamp}\n");
+        var outBytes = new byte[prefix.Length + canonicalText.Length];
+        Buffer.BlockCopy(prefix, 0, outBytes, 0, prefix.Length);
+        Buffer.BlockCopy(canonicalText, 0, outBytes, prefix.Length, canonicalText.Length);
+        return outBytes;
+    }
+
+    public static ulong ReadUInt64BE(byte[] bytes, int offset)
+    {
+        ulong val = 0;
+        for (var i = 0; i < 8; i++)
+            val = (val << 8) | bytes[offset + i];
+        return val;
     }
 
     public static byte[] DecodeBase64Strict(string b64)
@@ -98,7 +127,7 @@ public static class Crypto
     public static byte ClassifyPayload(byte[] payload) => payload.Length switch
     {
         LogSignaturePayloadSize => PayloadTypeLog,
-        Ed25519SignatureSize => PayloadTypeEd25519,
+        Ed25519CosigPayloadSize => PayloadTypeEd25519,
         MlDsa44PayloadSize => PayloadTypeMlDsa44,
         _ => throw new FormatException($"payload length not supported: {payload.Length}")
     };

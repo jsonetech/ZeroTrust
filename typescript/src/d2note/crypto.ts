@@ -9,10 +9,12 @@ ed25519.etc.sha512Sync = (...m: Uint8Array[]) => sha512(ed25519.etc.concatBytes(
 export const EM_DASH = "\u2014";
 export const ED25519_PUBKEY_SIZE = 32;
 export const ED25519_SIG_SIZE = 64;
+export const ED25519_COSIG_PAYLOAD_SIZE = 4 + 8 + ED25519_SIG_SIZE; // 76
 export const LOG_SIG_PAYLOAD_SIZE = 68;
 export const MLDSA44_PUBKEY_SIZE = 1312;
 export const MLDSA44_SIG_SIZE = 2420;
 export const MLDSA44_PAYLOAD_SIZE = 4 + 8 + MLDSA44_SIG_SIZE; // 2432
+export const COSIGNATURE_DOMAIN = "cosignature/v1";
 
 export const PAYLOAD_TYPE_LOG = 0x01;
 export const PAYLOAD_TYPE_ED25519 = 0x04;
@@ -28,6 +30,35 @@ export function deriveKeyId(name: string, typ: number, publicKey: Uint8Array): U
   input[nameBytes.length + 1] = typ & 0xff;
   input.set(publicKey, nameBytes.length + 2);
   return sha256(input).slice(0, 4);
+}
+
+export function keyIdEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== 4 || b.length !== 4) return false;
+  let diff = 0;
+  for (let i = 0; i < 4; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
+export function isZeroKey(pub: Uint8Array): boolean {
+  let acc = 0;
+  for (let i = 0; i < pub.length; i++) acc |= pub[i];
+  return acc === 0;
+}
+
+export function buildCosignatureMessage(timestamp: bigint, canonicalText: Uint8Array): Uint8Array {
+  const prefix = encoder.encode(`${COSIGNATURE_DOMAIN}\ntime ${timestamp.toString()}\n`);
+  const out = new Uint8Array(prefix.length + canonicalText.length);
+  out.set(prefix, 0);
+  out.set(canonicalText, prefix.length);
+  return out;
+}
+
+export function readUint64BE(bytes: Uint8Array, offset: number): bigint {
+  let val = 0n;
+  for (let i = 0; i < 8; i++) {
+    val = (val << 8n) | BigInt(bytes[offset + i]);
+  }
+  return val;
 }
 
 export function decodeBase64Strict(b64: string): Uint8Array {
@@ -100,7 +131,7 @@ export function classifyPayload(payload: Uint8Array): number {
   switch (payload.length) {
     case LOG_SIG_PAYLOAD_SIZE:
       return PAYLOAD_TYPE_LOG;
-    case ED25519_SIG_SIZE:
+    case ED25519_COSIG_PAYLOAD_SIZE:
       return PAYLOAD_TYPE_ED25519;
     case MLDSA44_PAYLOAD_SIZE:
       return PAYLOAD_TYPE_MLDSA44;

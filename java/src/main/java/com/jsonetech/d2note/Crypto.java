@@ -18,10 +18,12 @@ public final class Crypto {
     public static final char EM_DASH = '\u2014';
     public static final int ED25519_PUBKEY_SIZE = 32;
     public static final int ED25519_SIG_SIZE = 64;
+    public static final int ED25519_COSIG_PAYLOAD_SIZE = 4 + 8 + ED25519_SIG_SIZE; // 76
     public static final int LOG_SIG_PAYLOAD_SIZE = 68;
     public static final int MLDSA44_PUBKEY_SIZE = 1312;
     public static final int MLDSA44_SIG_SIZE = 2420;
     public static final int MLDSA44_PAYLOAD_SIZE = 4 + 8 + MLDSA44_SIG_SIZE; // 2432
+    public static final String COSIGNATURE_DOMAIN = "cosignature/v1";
 
     public static final byte PAYLOAD_TYPE_LOG = 0x01;
     public static final byte PAYLOAD_TYPE_ED25519 = 0x04;
@@ -44,6 +46,32 @@ public final class Crypto {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 unavailable", e);
         }
+    }
+
+    public static boolean keyIdEqual(byte[] got, byte[] expected) {
+        return got.length == 4 && expected.length == 4 && MessageDigest.isEqual(got, expected);
+    }
+
+    public static boolean isZeroKey(byte[] pub) {
+        byte acc = 0;
+        for (byte b : pub) acc |= b;
+        return acc == 0;
+    }
+
+    public static byte[] buildCosignatureMessage(long timestamp, byte[] canonicalText) {
+        byte[] prefix = (COSIGNATURE_DOMAIN + "\ntime " + Long.toUnsignedString(timestamp) + "\n").getBytes(StandardCharsets.UTF_8);
+        byte[] out = new byte[prefix.length + canonicalText.length];
+        System.arraycopy(prefix, 0, out, 0, prefix.length);
+        System.arraycopy(canonicalText, 0, out, prefix.length, canonicalText.length);
+        return out;
+    }
+
+    public static long readUint64BE(byte[] bytes, int offset) {
+        long val = 0;
+        for (int i = 0; i < 8; i++) {
+            val = (val << 8) | (bytes[offset + i] & 0xFFL);
+        }
+        return val;
     }
 
     public static byte[] decodeBase64Strict(String b64) {
@@ -105,7 +133,7 @@ public final class Crypto {
     public static byte classifyPayload(byte[] payload) {
         return switch (payload.length) {
             case LOG_SIG_PAYLOAD_SIZE -> PAYLOAD_TYPE_LOG;
-            case ED25519_SIG_SIZE -> PAYLOAD_TYPE_ED25519;
+            case ED25519_COSIG_PAYLOAD_SIZE -> PAYLOAD_TYPE_ED25519;
             case MLDSA44_PAYLOAD_SIZE -> PAYLOAD_TYPE_MLDSA44;
             default -> throw new IllegalArgumentException("payload length not supported: " + payload.length);
         };

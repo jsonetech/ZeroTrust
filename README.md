@@ -43,10 +43,16 @@ nexus-zt.log/<64-hex-minusculas>
 
 #### Cuerpo canónico (líneas 1–3)
 
-Los bytes exactos firmados por el log (`0x01`) y por los testigos (`0x04` y `0x06`) son:
+Los bytes exactos del cuerpo canónico (firmados directamente por el log `0x01`) son:
 
 ```text
 <origin>\n<tree_size>\n<root_b64>\n
+```
+
+Las cosignaturas de testigo (`0x04` y `0x06`) firman con separación de dominio C2SP usando el timestamp entero big-endian embebido en el payload:
+
+```text
+cosignature/v1\ntime <timestamp>\n<origin>\n<tree_size>\n<root_b64>\n
 ```
 
 Reglas de validación:
@@ -68,8 +74,8 @@ Reglas de validación:
 | Longitud decodada | Tipo | Algoritmo | Estructura del payload | Mensaje verificado |
 |---|---|---|---|---|
 | **68 bytes** | `0x01` | Ed25519 (Log) | `key_id[0:4] \|\| signature[4:68]` | `canonical_text` |
-| **64 bytes** | `0x04` | Ed25519 (Testigo) | `signature[0:64]` | `canonical_text` |
-| **2432 bytes** | `0x06` | ML-DSA-44 (FIPS 204) | `key_id[0:4] \|\| timestamp[4:12] \|\| signature[12:2432]` (`2420 B`) | `canonical_text` |
+| **76 bytes** | `0x04` | Ed25519 (Testigo) | `key_id[0:4] \|\| timestamp[4:12] \|\| signature[12:76]` (`64 B`) | `cosignature/v1\ntime <ts>\n` + `canonical_text` |
+| **2432 bytes** | `0x06` | ML-DSA-44 (FIPS 204) | `key_id[0:4] \|\| timestamp[4:12] \|\| signature[12:2432]` (`2420 B`) | `cosignature/v1\ntime <ts>\n` + `canonical_text` |
 | Cualquier otra | — | Inválido | Rechazado | Exit `4` |
 
 ### 2.3 Derivación de `key_id`
@@ -81,7 +87,9 @@ key_id = SHA-256(name || 0x0A || type_byte || public_key)[0:4]
 - `name`: bytes UTF-8 de `witness_id` (o `origin` para firma de log `0x01`).
 - `0x0A`: byte literal newline.
 - `type_byte`: `0x01`, `0x04` o `0x06`.
-- `public_key`: bytes crudos de la clave (`32 B` Ed25519, `1312 B` ML-DSA-44, o `origin` UTF-8 para el identificador del log en `0x01`).
+- `public_key`: bytes crudos de la clave (`32 B` Ed25519 para `0x01`/`0x04`, o `1312 B` ML-DSA-44 para `0x06`).
+
+Cada `key_id` embebido en `0x01`, `0x04` y `0x06` se valida en tiempo constante contra la clave pública configurada antes de contar la firma. Las firmas `0x01` nunca se cuentan como cosignaturas de testigo, y un operador solo suma al quórum B2 **después** de que su firma verifique criptográficamente.
 
 ### 2.4 Archivos de bundle y política
 

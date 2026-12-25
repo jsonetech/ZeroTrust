@@ -48,6 +48,32 @@ def verify_client(name: str, base_cmd: list[str]) -> bool:
     return True
 
 
+import os
+import shutil
+
+
+def java_cmd() -> list[str] | None:
+    java_jar = os.environ.get("D2NOTE_JAVA_JAR")
+    if java_jar:
+        return ["java", "-jar", java_jar]
+    cp_file = os.environ.get("D2NOTE_JAVA_CP_FILE")
+    thin_jar = ROOT / "java" / "target" / "d2note-verify-1.0.0.jar"
+    if cp_file and thin_jar.exists():
+        cp = Path(cp_file).read_text(encoding="utf-8").strip()
+        sep = ";" if os.name == "nt" else ":"
+        return ["java", "-cp", f"{thin_jar}{sep}{cp}", "com.jsonetech.d2note.Main"]
+    if shutil.which("mvn") and thin_jar.exists():
+        tmp_cp = Path("/tmp/d2note-java.cp") if os.name != "nt" else ROOT / "java" / "target" / "runtime.cp"
+        subprocess.run(
+            ["mvn", "-q", "-f", str(ROOT / "java" / "pom.xml"), "dependency:build-classpath", f"-Dmdep.outputFile={tmp_cp}"],
+            check=True,
+        )
+        cp = tmp_cp.read_text(encoding="utf-8").strip()
+        sep = ";" if os.name == "nt" else ":"
+        return ["java", "-cp", f"{thin_jar}{sep}{cp}", "com.jsonetech.d2note.Main"]
+    return None
+
+
 def main() -> int:
     mode = sys.argv[1] if len(sys.argv) > 1 else "windows"
     ok = True
@@ -62,12 +88,24 @@ def main() -> int:
                 "csharp",
                 ["dotnet", "run", "--project", str(ROOT / "csharp" / "D2Note.Verify.csproj"), "--no-build", "--"],
             )
+            jcmd = java_cmd()
+            if jcmd:
+                ok &= verify_client("java", jcmd)
+            else:
+                print("SKIP [java]: set D2NOTE_JAVA_JAR or D2NOTE_JAVA_CP_FILE (or install mvn)")
         finally:
             if go_bin.exists():
                 go_bin.unlink()
     elif mode == "wsl":
-        ok &= verify_client("c", ["/tmp/d2note-c-build/verify-d2"])
-        ok &= verify_client("swift", ["/tmp/d2note-swift-build2/x86_64-pc-linux-gnu/debug/verify-d2"])
+        c_bin = os.environ.get("D2NOTE_C_BIN", str(ROOT / "c" / "build" / "verify-d2"))
+        swift_bin = os.environ.get(
+            "D2NOTE_SWIFT_BIN", str(ROOT / "swift" / ".build" / "debug" / "verify-d2")
+        )
+        ok &= verify_client("c", [c_bin])
+        ok &= verify_client("swift", [swift_bin])
+        jcmd = java_cmd()
+        if jcmd:
+            ok &= verify_client("java", jcmd)
     return 0 if ok else 1
 
 

@@ -8,6 +8,7 @@ import {
   EXIT_READ,
   EXIT_USAGE,
   Policy,
+  PolicyFormatError,
   type VerdictOutput,
   classifyError,
   loadPolicy,
@@ -83,6 +84,9 @@ export function run(opts: CliOptions): VerdictOutput {
     try {
       policy = loadPolicy(opts.policyFile);
     } catch (e) {
+      if (e instanceof PolicyFormatError) {
+        return fail(EXIT_FORMAT, `policy invalid: ${e.message}`);
+      }
       return fail(EXIT_READ, `policy not readable: ${(e as Error).message}`);
     }
   }

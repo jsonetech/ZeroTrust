@@ -154,7 +154,7 @@ export function classifyError(msg: string): number {
   ) {
     return EXIT_POLICY;
   }
-  if (msg.includes("log signature invalid") || msg.includes("root differs")) {
+  if (msg.includes("log signature invalid") || msg.includes("key_id mismatch") || msg.includes("root differs")) {
     return EXIT_CRYPTO;
   }
   if (

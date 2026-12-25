@@ -5,7 +5,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .crypto import decode_hex, decode_public_key_32, decode_witness_public_key
+from .crypto import (
+    PAYLOAD_TYPE_LOG,
+    decode_hex,
+    decode_public_key_32,
+    decode_witness_public_key,
+    derive_key_id,
+    is_zero_key,
+    key_id_equal,
+)
 
 
 @dataclass
@@ -48,15 +56,39 @@ class Policy:
 
 def parse_policy_dict(data: dict[str, Any]) -> Policy:
     policy = Policy()
+    seen_logs: set[str] = set()
     for lg in data.get("logs") or []:
+        origin = lg["origin"]
+        if not origin:
+            raise ValueError("log origin must not be empty")
+        if origin in seen_logs:
+            raise ValueError(f"duplicate log origin: {origin}")
+        seen_logs.add(origin)
         pk = decode_public_key_32(lg["public_key"])
+        if is_zero_key(pk):
+            raise ValueError(f"log public_key for {origin} must not be all zeros")
         key_id = decode_hex(lg["key_id"])
         if len(key_id) != 4:
-            raise ValueError(f"log key_id for {lg['origin']} must be 4 hex bytes")
-        policy.log_vkeys.append(LogVkey(origin=lg["origin"], key_id=key_id, public_key=pk))
+            raise ValueError(f"log key_id for {origin} must be 4 hex bytes")
+        if not key_id_equal(key_id, derive_key_id(origin, PAYLOAD_TYPE_LOG, pk)):
+            raise ValueError(f"log key_id for {origin} does not match public_key")
+        policy.log_vkeys.append(LogVkey(origin=origin, key_id=key_id, public_key=pk))
+    seen_names: set[str] = set()
+    seen_keys: set[bytes] = set()
     for w in data.get("witnesses") or []:
+        name = w["name"]
+        if not name:
+            raise ValueError("witness name must not be empty")
+        if name in seen_names:
+            raise ValueError(f"duplicate witness name: {name}")
+        seen_names.add(name)
         pk = decode_witness_public_key(w["vkey"])
-        policy.witnesses.append(WitnessPolicy(name=w["name"], operator=w["operator"], public_key=pk))
+        if is_zero_key(pk):
+            raise ValueError(f"witness vkey for {name} must not be all zeros")
+        if pk in seen_keys:
+            raise ValueError(f"duplicate witness public key for {name}")
+        seen_keys.add(pk)
+        policy.witnesses.append(WitnessPolicy(name=name, operator=w["operator"], public_key=pk))
     return policy
 
 

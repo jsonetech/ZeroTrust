@@ -10,17 +10,22 @@ import (
 	"crypto/ed25519"
 	"crypto/mldsa"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 )
 
-// FIPS 204 ML-DSA-44 parameter sizes and D2 type 0x06 payload size.
+// FIPS 204 ML-DSA-44 and D2/C2SP cosignature payload sizes.
 const (
-	MLDSA44PublicKeySize = 1312
-	MLDSA44SignatureSize = 2420
-	MLDSA44PayloadSize   = 4 + 8 + MLDSA44SignatureSize // key_id[4] + timestamp[8] + signature[2420] = 2432
+	Ed25519CosigPayloadSize = 4 + 8 + ed25519.SignatureSize // key_id[4] + timestamp[8] + signature[64] = 76
+	MLDSA44PublicKeySize    = 1312
+	MLDSA44SignatureSize    = 2420
+	MLDSA44PayloadSize      = 4 + 8 + MLDSA44SignatureSize // key_id[4] + timestamp[8] + signature[2420] = 2432
+	CosignatureDomain       = "cosignature/v1"
 )
 
 // DerivarKeyID computa key_id = SHA-256(name || 0x0A || type || public_key)[0:4].
@@ -34,9 +39,37 @@ func DerivarKeyID(name string, typ byte, publicKey []byte) []byte {
 	return h.Sum(nil)[:4]
 }
 
-// DecodificarPayload decodifica un payload base64 RFC 4648 con padding.
+// ValidarKeyID compara dos key_id de 4 bytes en tiempo constante.
+func ValidarKeyID(got, expected []byte) bool {
+	return len(got) == 4 && len(expected) == 4 && subtle.ConstantTimeCompare(got, expected) == 1
+}
+
+// ConstruirMensajeCosignatura arma el mensaje firmado C2SP:
+// "cosignature/v1\ntime <timestamp>\n" + canonicalText.
+func ConstruirMensajeCosignatura(timestamp uint64, canonicalText []byte) []byte {
+	prefix := CosignatureDomain + "\ntime " + strconv.FormatUint(timestamp, 10) + "\n"
+	out := make([]byte, len(prefix)+len(canonicalText))
+	copy(out, prefix)
+	copy(out[len(prefix):], canonicalText)
+	return out
+}
+
+// EsClaveCero devuelve true si todos los bytes de la clave pública son 0.
+func EsClaveCero(pub []byte) bool {
+	var acc byte
+	for _, b := range pub {
+		acc |= b
+	}
+	return acc == 0
+}
+
+// DecodificarPayload decodifica un payload base64 RFC 4648 estricto con padding,
+// rechazando CR/LF embebidos y bits de relleno no nulos.
 func DecodificarPayload(b64 string) ([]byte, error) {
-	return base64.StdEncoding.DecodeString(b64)
+	if strings.ContainsAny(b64, "\r\n") {
+		return nil, errors.New("base64 payload contains newline characters")
+	}
+	return base64.StdEncoding.Strict().DecodeString(b64)
 }
 
 // VerificarEd25519 verifica una firma Ed25519 pura de 64 bytes sobre el mensaje dado,
@@ -93,9 +126,9 @@ func ClavePublicaWitnessDesdeHexOBase64(val string) ([]byte, error) {
 func TipoDePayload(payload []byte) (byte, error) {
 	switch len(payload) {
 	case 68:
-		return 0x01, nil // Log signature
-	case 64:
-		return 0x04, nil // Ed25519 cosignature
+		return 0x01, nil // Log signature (key_id[4] + signature[64])
+	case Ed25519CosigPayloadSize:
+		return 0x04, nil // Ed25519 cosignature (key_id[4] + timestamp[8] + signature[64])
 	case MLDSA44PayloadSize:
 		return 0x06, nil // ML-DSA-44 cosignature (key_id[4] + timestamp[8] + signature[2420])
 	default:

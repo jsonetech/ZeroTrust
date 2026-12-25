@@ -19,17 +19,15 @@ public final class CheckpointNote {
     public var cosignatures: [Cosignature] = []
     public var isLegacy = false
     public var operatorsDistinctCount = 0
+    public var verifiedOperatorsCount = 0
 
     public func distinctCosignatures() -> Int {
-        if operatorsDistinctCount > 0 { return operatorsDistinctCount }
-        return Set(cosignatures.map(\.witnessId)).count
+        if operatorsDistinctCount > 0 || cosignatures.isEmpty { return operatorsDistinctCount }
+        return Set(cosignatures.filter { $0.type == D2NoteCrypto.payloadTypeEd25519 || $0.type == D2NoteCrypto.payloadTypeMlDsa44 }.map(\.witnessId)).count
     }
 
     public func verifiedCosignatures() -> Int {
-        let verifiedWids = cosignatures
-            .filter { ($0.type == D2NoteCrypto.payloadTypeEd25519 || $0.type == D2NoteCrypto.payloadTypeMlDsa44) && $0.verified }
-            .map(\.witnessId)
-        return Set(verifiedWids).count
+        verifiedOperatorsCount
     }
 }
 
@@ -97,6 +95,8 @@ public enum D2NoteParser {
 
         var seenWitnesses = Set<String>()
         var seenOperators = Set<String>()
+        var verifiedOperators = Set<String>()
+        var seenLogSig = false
 
         for i in 1..<sigLines.count {
             let line = sigLines[i]
@@ -127,13 +127,18 @@ public enum D2NoteParser {
                 guard wid == note.origin else {
                     throw D2NoteError.message("log signature witness_id does not match origin")
                 }
-                if seenWitnesses.contains(wid) { continue }
-                seenWitnesses.insert(wid)
+                if seenLogSig { continue }
+                seenLogSig = true
 
+                let keyId = Array(payload[0..<4])
                 let sig = Array(payload[4..<68])
                 if let policy {
                     guard let logVkey = policy.logVkeyForOrigin(note.origin) else {
                         throw D2NoteError.message("log signature required but no log key declared in policy for origin \(note.origin)")
+                    }
+                    let expectedKid = D2NoteCrypto.deriveKeyId(name: wid, typ: typ, publicKey: logVkey.publicKey)
+                    guard D2NoteCrypto.keyIdEqual(keyId, expectedKid) else {
+                        throw D2NoteError.message("log signature key_id mismatch for origin \(note.origin)")
                     }
                     let ok = try D2NoteCrypto.verifyEd25519(witnessId: wid, signature: sig, message: note.canonicalText, publicKey: logVkey.publicKey)
                     guard ok else {
@@ -141,36 +146,56 @@ public enum D2NoteParser {
                     }
                     note.logSignatureVerified = true
                 }
-                let kid = D2NoteCrypto.deriveKeyId(name: wid, typ: typ, publicKey: Array(note.origin.utf8))
-                note.cosignatures.append(Cosignature(witnessId: wid, type: typ, keyId: kid, timestamp: nil, signature: sig, payload: payload, verified: false))
             } else if typ == D2NoteCrypto.payloadTypeEd25519 {
                 if seenWitnesses.contains(wid) { continue }
                 seenWitnesses.insert(wid)
-                if let policy {
-                    let op = policy.operatorForWitness(wid)
-                    if !op.isEmpty { seenOperators.insert(op) }
-                }
+                let declaredOp = policy?.operatorForWitness(wid) ?? ""
+                let op = declaredOp.isEmpty ? wid : declaredOp
+                seenOperators.insert(op)
+
+                let keyId = Array(payload[0..<4])
+                let tsBytes = Array(payload[4..<12])
+                let ts = D2NoteCrypto.readUInt64BE(payload, offset: 4)
+                let sig = Array(payload[12..<76])
+                let msg = D2NoteCrypto.buildCosignatureMessage(timestamp: ts, canonicalText: note.canonicalText)
+
                 var verified = false
                 if let pk = policy?.witnessPublicKey(wid) {
-                    verified = try D2NoteCrypto.verifyEd25519(witnessId: wid, signature: payload, message: note.canonicalText, publicKey: pk)
+                    let expectedKid = D2NoteCrypto.deriveKeyId(name: wid, typ: typ, publicKey: pk)
+                    guard D2NoteCrypto.keyIdEqual(keyId, expectedKid) else {
+                        throw D2NoteError.message("cosignature key_id mismatch for \(wid)")
+                    }
+                    verified = try D2NoteCrypto.verifyEd25519(witnessId: wid, signature: sig, message: msg, publicKey: pk)
                 }
-                note.cosignatures.append(Cosignature(witnessId: wid, type: typ, keyId: nil, timestamp: nil, signature: payload, payload: payload, verified: verified))
+                if verified { verifiedOperators.insert(op) }
+                note.cosignatures.append(Cosignature(witnessId: wid, type: typ, keyId: keyId, timestamp: tsBytes, signature: sig, payload: payload, verified: verified))
             } else if typ == D2NoteCrypto.payloadTypeMlDsa44 {
                 if seenWitnesses.contains(wid) { continue }
                 seenWitnesses.insert(wid)
-                if let policy {
-                    let op = policy.operatorForWitness(wid)
-                    if !op.isEmpty { seenOperators.insert(op) }
-                }
+                let declaredOp = policy?.operatorForWitness(wid) ?? ""
+                let op = declaredOp.isEmpty ? wid : declaredOp
+                seenOperators.insert(op)
+
+                let keyId = Array(payload[0..<4])
+                let tsBytes = Array(payload[4..<12])
+                let ts = D2NoteCrypto.readUInt64BE(payload, offset: 4)
                 let sig = Array(payload[12..<(12 + D2NoteCrypto.mldsa44SigSize)])
+                let msg = D2NoteCrypto.buildCosignatureMessage(timestamp: ts, canonicalText: note.canonicalText)
+
                 var verified = false
                 if let pk = policy?.witnessPublicKey(wid) {
-                    verified = try D2NoteCrypto.verifyMlDsa44(witnessId: wid, signature: sig, message: note.canonicalText, publicKey: pk)
+                    let expectedKid = D2NoteCrypto.deriveKeyId(name: wid, typ: typ, publicKey: pk)
+                    guard D2NoteCrypto.keyIdEqual(keyId, expectedKid) else {
+                        throw D2NoteError.message("cosignature key_id mismatch for \(wid)")
+                    }
+                    verified = try D2NoteCrypto.verifyMlDsa44(witnessId: wid, signature: sig, message: msg, publicKey: pk)
                 }
-                note.cosignatures.append(Cosignature(witnessId: wid, type: typ, keyId: Array(payload[0..<4]), timestamp: Array(payload[4..<12]), signature: sig, payload: payload, verified: verified))
+                if verified { verifiedOperators.insert(op) }
+                note.cosignatures.append(Cosignature(witnessId: wid, type: typ, keyId: keyId, timestamp: tsBytes, signature: sig, payload: payload, verified: verified))
             }
         }
 
-        note.operatorsDistinctCount = (policy != nil && !seenOperators.isEmpty) ? seenOperators.count : seenWitnesses.count
+        note.operatorsDistinctCount = seenOperators.count
+        note.verifiedOperatorsCount = verifiedOperators.count
     }
 }

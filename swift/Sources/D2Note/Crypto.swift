@@ -19,14 +19,43 @@ public enum D2NoteCrypto {
     public static let emDash: Character = "\u{2014}"
     public static let ed25519PubKeySize = 32
     public static let ed25519SigSize = 64
+    public static let ed25519CosigPayloadSize = 4 + 8 + ed25519SigSize // 76
     public static let logPayloadSize = 68
     public static let mldsa44PubKeySize = 1312
     public static let mldsa44SigSize = 2420
     public static let mldsa44PayloadSize = 4 + 8 + mldsa44SigSize // 2432
+    public static let cosignatureDomain = "cosignature/v1"
 
     public static let payloadTypeLog: UInt8 = 0x01
     public static let payloadTypeEd25519: UInt8 = 0x04
     public static let payloadTypeMlDsa44: UInt8 = 0x06
+
+    public static func keyIdEqual(_ got: [UInt8], _ expected: [UInt8]) -> Bool {
+        guard got.count == 4 && expected.count == 4 else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<4 { diff |= got[i] ^ expected[i] }
+        return diff == 0
+    }
+
+    public static func isZeroKey(_ pub: [UInt8]) -> Bool {
+        var acc: UInt8 = 0
+        for b in pub { acc |= b }
+        return acc == 0
+    }
+
+    public static func buildCosignatureMessage(timestamp: UInt64, canonicalText: [UInt8]) -> [UInt8] {
+        var out = Array("\(cosignatureDomain)\ntime \(timestamp)\n".utf8)
+        out.append(contentsOf: canonicalText)
+        return out
+    }
+
+    public static func readUInt64BE(_ bytes: [UInt8], offset: Int) -> UInt64 {
+        var val: UInt64 = 0
+        for i in 0..<8 {
+            val = (val << 8) | UInt64(bytes[offset + i])
+        }
+        return val
+    }
 
     public static func deriveKeyId(name: String, typ: UInt8, publicKey: [UInt8]) -> [UInt8] {
         var data = Data()
@@ -110,7 +139,7 @@ public enum D2NoteCrypto {
     public static func classifyPayload(_ payload: [UInt8]) throws -> UInt8 {
         switch payload.count {
         case logPayloadSize: return payloadTypeLog
-        case ed25519SigSize: return payloadTypeEd25519
+        case ed25519CosigPayloadSize: return payloadTypeEd25519
         case mldsa44PayloadSize: return payloadTypeMlDsa44
         default: throw D2NoteError.message("payload length not supported: \(payload.count)")
         }

@@ -91,6 +91,28 @@ bool d2note_policy_parse_json(const char *raw, size_t len, d2note_policy_t **out
                 jm_free(root);
                 return false;
             }
+            if (d2note_is_zero_key(p->logs[i].public_key, 32)) {
+                snprintf(err_buf, err_cap, "log public_key for %s must not be all zeros", orig->str_val);
+                d2note_policy_free(p);
+                jm_free(root);
+                return false;
+            }
+            uint8_t expected_kid[4];
+            d2note_derive_key_id(orig->str_val, strlen(orig->str_val), D2NOTE_TYPE_LOG, p->logs[i].public_key, 32, expected_kid);
+            if (!d2note_key_id_equal(p->logs[i].key_id, expected_kid)) {
+                snprintf(err_buf, err_cap, "log key_id for %s does not match public_key", orig->str_val);
+                d2note_policy_free(p);
+                jm_free(root);
+                return false;
+            }
+            for (size_t j = 0; j < p->logs_len; j++) {
+                if (strcmp(p->logs[j].origin, orig->str_val) == 0) {
+                    snprintf(err_buf, err_cap, "duplicate log origin: %s", orig->str_val);
+                    d2note_policy_free(p);
+                    jm_free(root);
+                    return false;
+                }
+            }
             p->logs[i].origin = dup_str(orig->str_val);
             p->logs_len++;
         }
@@ -118,6 +140,30 @@ bool d2note_policy_parse_json(const char *raw, size_t len, d2note_policy_t **out
                 d2note_policy_free(p);
                 jm_free(root);
                 return false;
+            }
+            if (d2note_is_zero_key(pk_bytes, pk_len)) {
+                free(pk_bytes);
+                snprintf(err_buf, err_cap, "witness vkey for %s must not be all zeros", name->str_val);
+                d2note_policy_free(p);
+                jm_free(root);
+                return false;
+            }
+            for (size_t j = 0; j < p->witnesses_len; j++) {
+                if (strcmp(p->witnesses[j].name, name->str_val) == 0) {
+                    free(pk_bytes);
+                    snprintf(err_buf, err_cap, "duplicate witness name: %s", name->str_val);
+                    d2note_policy_free(p);
+                    jm_free(root);
+                    return false;
+                }
+                if (p->witnesses[j].public_key_len == pk_len &&
+                    memcmp(p->witnesses[j].public_key, pk_bytes, pk_len) == 0) {
+                    free(pk_bytes);
+                    snprintf(err_buf, err_cap, "duplicate witness public key for %s", name->str_val);
+                    d2note_policy_free(p);
+                    jm_free(root);
+                    return false;
+                }
             }
             p->witnesses[i].name = dup_str(name->str_val);
             p->witnesses[i].operator_id = dup_str(op->str_val);

@@ -76,18 +76,37 @@ public static class PolicyLoader
                  ?? throw new FormatException("policy JSON is empty");
         var p = new Policy();
 
+        var seenLogs = new HashSet<string>();
         foreach (var lg in pj.Logs ?? [])
         {
+            if (string.IsNullOrEmpty(lg.Origin))
+                throw new FormatException("log origin must not be empty");
+            if (!seenLogs.Add(lg.Origin))
+                throw new FormatException($"duplicate log origin: {lg.Origin}");
             var pk = Crypto.DecodePublicKey32(lg.PublicKey);
+            if (Crypto.IsZeroKey(pk))
+                throw new FormatException($"log public_key for {lg.Origin} must not be all zeros");
             var keyId = Crypto.DecodeHex(lg.KeyId);
             if (keyId.Length != 4)
                 throw new FormatException($"log key_id for {lg.Origin} must be 4 hex bytes");
+            if (!Crypto.KeyIdEqual(keyId, Crypto.DeriveKeyId(lg.Origin, Crypto.PayloadTypeLog, pk)))
+                throw new FormatException($"log key_id for {lg.Origin} does not match public_key");
             p.LogVkeys.Add(new LogVkey { Origin = lg.Origin, KeyId = keyId, PublicKey = pk });
         }
 
+        var seenNames = new HashSet<string>();
+        var seenKeys = new HashSet<string>();
         foreach (var w in pj.Witnesses ?? [])
         {
+            if (string.IsNullOrEmpty(w.Name))
+                throw new FormatException("witness name must not be empty");
+            if (!seenNames.Add(w.Name))
+                throw new FormatException($"duplicate witness name: {w.Name}");
             var pk = Crypto.DecodeWitnessPublicKey(w.VKey);
+            if (Crypto.IsZeroKey(pk))
+                throw new FormatException($"witness vkey for {w.Name} must not be all zeros");
+            if (!seenKeys.Add(Crypto.BytesToHex(pk)))
+                throw new FormatException($"duplicate witness public key for {w.Name}");
             p.Witnesses.Add(new WitnessPolicy { Name = w.Name, Operator = w.Operator, PublicKey = pk });
         }
 
