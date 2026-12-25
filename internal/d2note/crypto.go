@@ -8,10 +8,19 @@ package d2note
 
 import (
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
+)
+
+// FIPS 204 ML-DSA-44 parameter sizes and D2 type 0x06 payload size.
+const (
+	MLDSA44PublicKeySize = 1312
+	MLDSA44SignatureSize = 2420
+	MLDSA44PayloadSize   = 4 + 8 + MLDSA44SignatureSize // key_id[4] + timestamp[8] + signature[2420] = 2432
 )
 
 // DerivarKeyID computa key_id = SHA-256(name || 0x0A || type || public_key)[0:4].
@@ -67,6 +76,18 @@ func ClavePublicaDesdeHexOBase64(val string) ([]byte, error) {
 	return nil, errors.New("clave pública no es hex de 32 bytes ni base64 C2SP de 32 bytes")
 }
 
+// ClavePublicaWitnessDesdeHexOBase64 decodifica una clave pública de testigo
+// (32 bytes Ed25519 o 1312 bytes ML-DSA-44) desde hex o base64 C2SP.
+func ClavePublicaWitnessDesdeHexOBase64(val string) ([]byte, error) {
+	if b, err := hex.DecodeString(val); err == nil && (len(b) == ed25519.PublicKeySize || len(b) == MLDSA44PublicKeySize) {
+		return b, nil
+	}
+	if b, err := base64.StdEncoding.DecodeString(val); err == nil && (len(b) == ed25519.PublicKeySize || len(b) == MLDSA44PublicKeySize) {
+		return b, nil
+	}
+	return nil, errors.New("clave pública de testigo no es Ed25519 (32 bytes) ni ML-DSA-44 (1312 bytes) en hex o base64")
+}
+
 // TipoDePayload clasifica un payload decodado por longitud.
 // Devuelve el byte de tipo (0x01, 0x04, 0x06) o un error si la longitud no es válida.
 func TipoDePayload(payload []byte) (byte, error) {
@@ -75,8 +96,8 @@ func TipoDePayload(payload []byte) (byte, error) {
 		return 0x01, nil // Log signature
 	case 64:
 		return 0x04, nil // Ed25519 cosignature
-	case 114:
-		return 0x06, nil // ML-DSA-44 cosignature
+	case MLDSA44PayloadSize:
+		return 0x06, nil // ML-DSA-44 cosignature (key_id[4] + timestamp[8] + signature[2420])
 	default:
 		return 0, errors.New("payload length not supported")
 	}
@@ -99,23 +120,21 @@ func ValidarWitnessID(wid string) error {
 }
 
 // VerificarMLDSA44 verifica una firma ML-DSA-44 (FIPS 204) sobre el mensaje
-// dado, usando la clave pública ya decodada (1312 bytes para ML-DSA-44).
-//
-// Nota: esta implementación es un placeholder. Go stdlib no incluye criptografía
-// post-cuántica. Para verificación real de ML-DSA-44, agregar una dependencia
-// externa (por ejemplo, filippo.io/ml-dsa o github.com/google/go-fips204) e
-// reemplazar el cuerpo de esta función con la llamada a la librería externa.
+// dado, usando la clave pública decodada (1312 bytes) y la firma (2420 bytes)
+// mediante la librería estándar crypto/mldsa (Go 1.27+).
 func VerificarMLDSA44(witnessID string, signature []byte, message []byte, publicKey []byte) (bool, error) {
-	// ML-DSA-44 signature is 102 bytes (per FIPS 204).
-	if len(signature) != 102 {
-		return false, errors.New("firma ML-DSA-44 de " + witnessID + " no tiene 102 bytes")
+	if len(signature) != MLDSA44SignatureSize {
+		return false, fmt.Errorf("firma ML-DSA-44 de %s no tiene %d bytes", witnessID, MLDSA44SignatureSize)
 	}
-	// ML-DSA-44 public key is 1312 bytes.
-	if len(publicKey) != 1312 {
-		// Clave no válida para ML-DSA-44: no se puede verificar, no es error fatal.
+	if len(publicKey) != MLDSA44PublicKeySize {
 		return false, nil
 	}
-	// Placeholder: ML-DSA-44 verification requires an external PQC library.
-	// The structure is ready; add the library import and call here.
-	return false, nil
+	pk, err := mldsa.NewPublicKey(mldsa.MLDSA44(), publicKey)
+	if err != nil {
+		return false, nil
+	}
+	if err := mldsa.Verify(pk, message, signature, nil); err != nil {
+		return false, nil
+	}
+	return true, nil
 }
