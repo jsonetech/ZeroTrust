@@ -81,7 +81,7 @@ public final class Quorum {
         if (msg.contains("log checkpoint signature required") || msg.contains("log signature required but no log key")) {
             return EXIT_POLICY;
         }
-        if (msg.contains("log signature invalid") || msg.contains("root differs")) {
+        if (msg.contains("log signature invalid") || msg.contains("key_id mismatch") || msg.contains("root differs")) {
             return EXIT_CRYPTO;
         }
         if (msg.contains("at least 2 witness cosignatures") || msg.contains("needs at least 2 witness cosignatures")) {

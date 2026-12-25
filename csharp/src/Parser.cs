@@ -31,18 +31,18 @@ public sealed class CheckpointNote
     public List<Cosignature> Cosignatures { get; } = [];
     public bool IsLegacy { get; set; }
     public int OperatorsDistinctCount { get; set; }
+    public int VerifiedOperatorsCount { get; set; }
 
     public int DistinctCosignatures() =>
-        OperatorsDistinctCount > 0
+        OperatorsDistinctCount > 0 || Cosignatures.Count == 0
             ? OperatorsDistinctCount
-            : Cosignatures.Select(c => c.WitnessId).Distinct().Count();
+            : Cosignatures
+                .Where(c => c.Type is Crypto.PayloadTypeEd25519 or Crypto.PayloadTypeMlDsa44)
+                .Select(c => c.WitnessId)
+                .Distinct()
+                .Count();
 
-    public int VerifiedCosignatures() =>
-        Cosignatures
-            .Where(c => c.Type is Crypto.PayloadTypeEd25519 or Crypto.PayloadTypeMlDsa44 && c.Verified)
-            .Select(c => c.WitnessId)
-            .Distinct()
-            .Count();
+    public int VerifiedCosignatures() => VerifiedOperatorsCount;
 }
 
 public static class Parser
@@ -113,6 +113,8 @@ public static class Parser
 
         var seenWitnesses = new HashSet<string>();
         var seenOperators = new HashSet<string>();
+        var verifiedOperators = new HashSet<string>();
+        var seenLogSig = false;
 
         for (var i = 1; i < sigLines.Length; i++)
         {
@@ -162,46 +164,56 @@ public static class Parser
             {
                 if (wid != note.Origin)
                     throw new FormatException("log signature witness_id does not match origin");
-                if (!seenWitnesses.Add(wid)) continue;
+                if (seenLogSig) continue;
+                seenLogSig = true;
 
+                var keyId = payload[..4];
                 var sig = payload[4..68];
                 if (policy is not null)
                 {
                     var logVkey = policy.LogVkeyForOrigin(note.Origin)
                         ?? throw new InvalidOperationException($"log signature required but no log key declared in policy for origin {note.Origin}");
+                    var expectedKeyId = Crypto.DeriveKeyId(wid, Crypto.PayloadTypeLog, logVkey.PublicKey);
+                    if (!Crypto.KeyIdEqual(keyId, expectedKeyId))
+                        throw new InvalidOperationException($"log signature key_id mismatch for origin {note.Origin}");
                     if (!Crypto.VerifyEd25519(wid, sig, note.CanonicalText, logVkey.PublicKey))
                         throw new InvalidOperationException($"log signature invalid for origin {note.Origin}");
                     note.LogSignatureVerified = true;
                 }
 
-                var keyId = Crypto.DeriveKeyId(wid, Crypto.PayloadTypeLog, Encoding.UTF8.GetBytes(note.Origin));
                 note.LogSignature = new LogSignature { WitnessId = wid, KeyId = keyId, Signature = sig };
-                note.Cosignatures.Add(new Cosignature
-                {
-                    WitnessId = wid,
-                    Type = Crypto.PayloadTypeLog,
-                    KeyId = keyId,
-                    Signature = sig,
-                    Payload = payload,
-                    Verified = false
-                });
             }
             else if (typ == Crypto.PayloadTypeEd25519)
             {
                 if (!seenWitnesses.Add(wid)) continue;
-                if (policy is not null)
-                {
-                    var op = policy.OperatorForWitness(wid);
-                    if (op != "") seenOperators.Add(op);
-                }
+                var declaredOp = policy?.OperatorForWitness(wid) ?? "";
+                var op = declaredOp != "" ? declaredOp : wid;
+                seenOperators.Add(op);
 
+                var keyId = payload[..4];
+                var tsBytes = payload[4..12];
+                var ts = Crypto.ReadUInt64BE(payload, 4);
+                var sig = payload[12..76];
+                var msg = Crypto.BuildCosignatureMessage(ts, note.CanonicalText);
+
+                var verified = false;
                 var pubKey = policy?.WitnessPublicKey(wid);
-                var verified = pubKey is not null && Crypto.VerifyEd25519(wid, payload, note.CanonicalText, pubKey);
+                if (pubKey is not null)
+                {
+                    var expectedKeyId = Crypto.DeriveKeyId(wid, Crypto.PayloadTypeEd25519, pubKey);
+                    if (!Crypto.KeyIdEqual(keyId, expectedKeyId))
+                        throw new InvalidOperationException($"cosignature key_id mismatch for {wid}");
+                    verified = Crypto.VerifyEd25519(wid, sig, msg, pubKey);
+                }
+                if (verified) verifiedOperators.Add(op);
+
                 note.Cosignatures.Add(new Cosignature
                 {
                     WitnessId = wid,
                     Type = Crypto.PayloadTypeEd25519,
-                    Signature = payload,
+                    KeyId = keyId,
+                    Timestamp = tsBytes,
+                    Signature = sig,
                     Payload = payload,
                     Verified = verified
                 });
@@ -209,21 +221,33 @@ public static class Parser
             else if (typ == Crypto.PayloadTypeMlDsa44)
             {
                 if (!seenWitnesses.Add(wid)) continue;
-                if (policy is not null)
-                {
-                    var op = policy.OperatorForWitness(wid);
-                    if (op != "") seenOperators.Add(op);
-                }
+                var declaredOp = policy?.OperatorForWitness(wid) ?? "";
+                var op = declaredOp != "" ? declaredOp : wid;
+                seenOperators.Add(op);
 
+                var keyId = payload[..4];
+                var tsBytes = payload[4..12];
+                var ts = Crypto.ReadUInt64BE(payload, 4);
                 var sig = payload[12..(12 + Crypto.MlDsa44SignatureSize)];
+                var msg = Crypto.BuildCosignatureMessage(ts, note.CanonicalText);
+
+                var verified = false;
                 var pubKey = policy?.WitnessPublicKey(wid);
-                var verified = pubKey is not null && Crypto.VerifyMlDsa44(wid, sig, note.CanonicalText, pubKey);
+                if (pubKey is not null)
+                {
+                    var expectedKeyId = Crypto.DeriveKeyId(wid, Crypto.PayloadTypeMlDsa44, pubKey);
+                    if (!Crypto.KeyIdEqual(keyId, expectedKeyId))
+                        throw new InvalidOperationException($"cosignature key_id mismatch for {wid}");
+                    verified = Crypto.VerifyMlDsa44(wid, sig, msg, pubKey);
+                }
+                if (verified) verifiedOperators.Add(op);
+
                 note.Cosignatures.Add(new Cosignature
                 {
                     WitnessId = wid,
                     Type = Crypto.PayloadTypeMlDsa44,
-                    KeyId = payload[..4],
-                    Timestamp = payload[4..12],
+                    KeyId = keyId,
+                    Timestamp = tsBytes,
                     Signature = sig,
                     Payload = payload,
                     Verified = verified
@@ -231,7 +255,7 @@ public static class Parser
             }
         }
 
-        note.OperatorsDistinctCount =
-            policy is not null && seenOperators.Count > 0 ? seenOperators.Count : seenWitnesses.Count;
+        note.OperatorsDistinctCount = seenOperators.Count;
+        note.VerifiedOperatorsCount = verifiedOperators.Count;
     }
 }

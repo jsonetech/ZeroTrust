@@ -4,9 +4,12 @@ import {
   PAYLOAD_TYPE_ED25519,
   PAYLOAD_TYPE_LOG,
   PAYLOAD_TYPE_MLDSA44,
+  buildCosignatureMessage,
   classifyPayload,
   decodeBase64Strict,
   deriveKeyId,
+  keyIdEqual,
+  readUint64BE,
   validateWitnessId,
   verifyEd25519,
   verifyMlDsa44,
@@ -39,20 +42,21 @@ export class CheckpointNote {
   cosignatures: Cosignature[] = [];
   isLegacy = false;
   operatorsDistinctCount = 0;
+  verifiedOperatorsCount = 0;
 
   distinctCosignatures(): number {
-    if (this.operatorsDistinctCount > 0) return this.operatorsDistinctCount;
-    return new Set(this.cosignatures.map((c) => c.witnessId)).size;
+    if (this.operatorsDistinctCount > 0 || this.cosignatures.length === 0) {
+      return this.operatorsDistinctCount;
+    }
+    return new Set(
+      this.cosignatures
+        .filter((c) => c.type === PAYLOAD_TYPE_ED25519 || c.type === PAYLOAD_TYPE_MLDSA44)
+        .map((c) => c.witnessId)
+    ).size;
   }
 
   verifiedCosignatures(): number {
-    const seen = new Set<string>();
-    for (const c of this.cosignatures) {
-      if ((c.type === PAYLOAD_TYPE_ED25519 || c.type === PAYLOAD_TYPE_MLDSA44) && c.verified) {
-        seen.add(c.witnessId);
-      }
-    }
-    return seen.size;
+    return this.verifiedOperatorsCount;
   }
 }
 
@@ -124,7 +128,8 @@ export function processSignatures(note: CheckpointNote, sigLines: string[], poli
 
   const seenWitnesses = new Set<string>();
   const seenOperators = new Set<string>();
-  const enc = new TextEncoder();
+  const verifiedOperators = new Set<string>();
+  let seenLogSig = false;
 
   for (let i = 1; i < sigLines.length; i++) {
     const line = sigLines[i];
@@ -167,14 +172,19 @@ export function processSignatures(note: CheckpointNote, sigLines: string[], poli
       if (wid !== note.origin) {
         throw new Error("log signature witness_id does not match origin");
       }
-      if (seenWitnesses.has(wid)) continue;
-      seenWitnesses.add(wid);
+      if (seenLogSig) continue;
+      seenLogSig = true;
 
+      const keyId = payload.slice(0, 4);
       const sig = payload.slice(4, 68);
       if (policy) {
         const logVkey = policy.logVkeyForOrigin(note.origin);
         if (!logVkey) {
           throw new Error(`log signature required but no log key declared in policy for origin ${note.origin}`);
+        }
+        const expectedKeyId = deriveKeyId(wid, PAYLOAD_TYPE_LOG, logVkey.publicKey);
+        if (!keyIdEqual(keyId, expectedKeyId)) {
+          throw new Error(`log signature key_id mismatch for origin ${note.origin}`);
         }
         if (!verifyEd25519(wid, sig, note.canonicalText, logVkey.publicKey)) {
           throw new Error(`log signature invalid for origin ${note.origin}`);
@@ -182,34 +192,36 @@ export function processSignatures(note: CheckpointNote, sigLines: string[], poli
         note.logSignatureVerified = true;
       }
 
-      const keyId = deriveKeyId(wid, PAYLOAD_TYPE_LOG, enc.encode(note.origin));
       note.logSignature = { witnessId: wid, keyId, signature: sig };
-      note.cosignatures.push({
-        witnessId: wid,
-        type: PAYLOAD_TYPE_LOG,
-        keyId,
-        signature: sig,
-        payload,
-        verified: false,
-      });
     } else if (typ === PAYLOAD_TYPE_ED25519) {
       if (seenWitnesses.has(wid)) continue;
       seenWitnesses.add(wid);
 
-      if (policy) {
-        const op = policy.operatorForWitness(wid);
-        if (op) seenOperators.add(op);
-      }
+      const op = policy?.operatorForWitness(wid) || wid;
+      seenOperators.add(op);
+
+      const keyId = payload.slice(0, 4);
+      const tsBytes = payload.slice(4, 12);
+      const ts = readUint64BE(payload, 4);
+      const sig = payload.slice(12, 76);
+      const msg = buildCosignatureMessage(ts, note.canonicalText);
 
       let verified = false;
       const pubKey = policy?.witnessPublicKey(wid);
       if (pubKey) {
-        verified = verifyEd25519(wid, payload, note.canonicalText, pubKey);
+        const expectedKeyId = deriveKeyId(wid, PAYLOAD_TYPE_ED25519, pubKey);
+        if (!keyIdEqual(keyId, expectedKeyId)) {
+          throw new Error(`cosignature key_id mismatch for ${wid}`);
+        }
+        verified = verifyEd25519(wid, sig, msg, pubKey);
       }
+      if (verified) verifiedOperators.add(op);
       note.cosignatures.push({
         witnessId: wid,
         type: PAYLOAD_TYPE_ED25519,
-        signature: payload,
+        keyId,
+        timestamp: tsBytes,
+        signature: sig,
         payload,
         verified,
       });
@@ -217,22 +229,30 @@ export function processSignatures(note: CheckpointNote, sigLines: string[], poli
       if (seenWitnesses.has(wid)) continue;
       seenWitnesses.add(wid);
 
-      if (policy) {
-        const op = policy.operatorForWitness(wid);
-        if (op) seenOperators.add(op);
-      }
+      const op = policy?.operatorForWitness(wid) || wid;
+      seenOperators.add(op);
 
+      const keyId = payload.slice(0, 4);
+      const tsBytes = payload.slice(4, 12);
+      const ts = readUint64BE(payload, 4);
       const sig = payload.slice(12, 12 + MLDSA44_SIG_SIZE);
+      const msg = buildCosignatureMessage(ts, note.canonicalText);
+
       let verified = false;
       const pubKey = policy?.witnessPublicKey(wid);
       if (pubKey) {
-        verified = verifyMlDsa44(wid, sig, note.canonicalText, pubKey);
+        const expectedKeyId = deriveKeyId(wid, PAYLOAD_TYPE_MLDSA44, pubKey);
+        if (!keyIdEqual(keyId, expectedKeyId)) {
+          throw new Error(`cosignature key_id mismatch for ${wid}`);
+        }
+        verified = verifyMlDsa44(wid, sig, msg, pubKey);
       }
+      if (verified) verifiedOperators.add(op);
       note.cosignatures.push({
         witnessId: wid,
         type: PAYLOAD_TYPE_MLDSA44,
-        keyId: payload.slice(0, 4),
-        timestamp: payload.slice(4, 12),
+        keyId,
+        timestamp: tsBytes,
         signature: sig,
         payload,
         verified,
@@ -240,6 +260,6 @@ export function processSignatures(note: CheckpointNote, sigLines: string[], poli
     }
   }
 
-  note.operatorsDistinctCount =
-    policy && seenOperators.size > 0 ? seenOperators.size : seenWitnesses.size;
+  note.operatorsDistinctCount = seenOperators.size;
+  note.verifiedOperatorsCount = verifiedOperators.size;
 }

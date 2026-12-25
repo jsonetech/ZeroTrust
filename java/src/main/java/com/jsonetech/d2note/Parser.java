@@ -22,22 +22,21 @@ public final class Parser {
         public final List<Cosignature> cosignatures = new ArrayList<>();
         public boolean isLegacy;
         public int operatorsDistinctCount;
+        public int verifiedOperatorsCount;
 
         public int distinctCosignatures() {
-            if (operatorsDistinctCount > 0) return operatorsDistinctCount;
-            Set<String> seen = new HashSet<>();
-            for (Cosignature c : cosignatures) seen.add(c.witnessId());
-            return seen.size();
-        }
-
-        public int verifiedCosignatures() {
+            if (operatorsDistinctCount > 0 || cosignatures.isEmpty()) return operatorsDistinctCount;
             Set<String> seen = new HashSet<>();
             for (Cosignature c : cosignatures) {
-                if ((c.type() == Crypto.PAYLOAD_TYPE_ED25519 || c.type() == Crypto.PAYLOAD_TYPE_MLDSA44) && c.verified()) {
+                if (c.type() == Crypto.PAYLOAD_TYPE_ED25519 || c.type() == Crypto.PAYLOAD_TYPE_MLDSA44) {
                     seen.add(c.witnessId());
                 }
             }
             return seen.size();
+        }
+
+        public int verifiedCosignatures() {
+            return verifiedOperatorsCount;
         }
     }
 
@@ -116,6 +115,8 @@ public final class Parser {
 
         Set<String> seenWitnesses = new HashSet<>();
         Set<String> seenOperators = new HashSet<>();
+        Set<String> verifiedOperators = new HashSet<>();
+        boolean seenLogSig = false;
 
         for (int i = 1; i < sigLines.length; i++) {
             String line = sigLines[i];
@@ -158,13 +159,19 @@ public final class Parser {
                 if (!wid.equals(note.origin)) {
                     throw new IllegalArgumentException("log signature witness_id does not match origin");
                 }
-                if (!seenWitnesses.add(wid)) continue;
+                if (seenLogSig) continue;
+                seenLogSig = true;
 
+                byte[] keyId = Arrays.copyOfRange(payload, 0, 4);
                 byte[] sig = Arrays.copyOfRange(payload, 4, 68);
                 if (policy != null) {
                     Policy.LogVkey logVkey = policy.logVkeyForOrigin(note.origin);
                     if (logVkey == null) {
                         throw new IllegalStateException("log signature required but no log key declared in policy for origin " + note.origin);
+                    }
+                    byte[] expectedKeyId = Crypto.deriveKeyId(wid, Crypto.PAYLOAD_TYPE_LOG, logVkey.publicKey());
+                    if (!Crypto.keyIdEqual(keyId, expectedKeyId)) {
+                        throw new IllegalStateException("log signature key_id mismatch for origin " + note.origin);
                     }
                     if (!Crypto.verifyEd25519(wid, sig, note.canonicalText, logVkey.publicKey())) {
                         throw new IllegalStateException("log signature invalid for origin " + note.origin);
@@ -172,34 +179,57 @@ public final class Parser {
                     note.logSignatureVerified = true;
                 }
 
-                byte[] keyId = Crypto.deriveKeyId(wid, Crypto.PAYLOAD_TYPE_LOG, note.origin.getBytes(StandardCharsets.UTF_8));
                 note.logSignature = new LogSignature(wid, keyId, sig);
-                note.cosignatures.add(new Cosignature(wid, Crypto.PAYLOAD_TYPE_LOG, keyId, null, sig, payload, false));
             } else if (typ == Crypto.PAYLOAD_TYPE_ED25519) {
                 if (!seenWitnesses.add(wid)) continue;
-                if (policy != null) {
-                    String op = policy.operatorForWitness(wid);
-                    if (!op.isEmpty()) seenOperators.add(op);
-                }
+                String declaredOp = policy != null ? policy.operatorForWitness(wid) : "";
+                String op = !declaredOp.isEmpty() ? declaredOp : wid;
+                seenOperators.add(op);
 
+                byte[] keyId = Arrays.copyOfRange(payload, 0, 4);
+                byte[] tsBytes = Arrays.copyOfRange(payload, 4, 12);
+                long ts = Crypto.readUint64BE(payload, 4);
+                byte[] sig = Arrays.copyOfRange(payload, 12, 76);
+                byte[] msg = Crypto.buildCosignatureMessage(ts, note.canonicalText);
+
+                boolean verified = false;
                 byte[] pubKey = policy != null ? policy.witnessPublicKey(wid) : null;
-                boolean verified = pubKey != null && Crypto.verifyEd25519(wid, payload, note.canonicalText, pubKey);
-                note.cosignatures.add(new Cosignature(wid, Crypto.PAYLOAD_TYPE_ED25519, null, null, payload, payload, verified));
+                if (pubKey != null) {
+                    byte[] expectedKeyId = Crypto.deriveKeyId(wid, Crypto.PAYLOAD_TYPE_ED25519, pubKey);
+                    if (!Crypto.keyIdEqual(keyId, expectedKeyId)) {
+                        throw new IllegalStateException("cosignature key_id mismatch for " + wid);
+                    }
+                    verified = Crypto.verifyEd25519(wid, sig, msg, pubKey);
+                }
+                if (verified) verifiedOperators.add(op);
+                note.cosignatures.add(new Cosignature(wid, Crypto.PAYLOAD_TYPE_ED25519, keyId, tsBytes, sig, payload, verified));
             } else if (typ == Crypto.PAYLOAD_TYPE_MLDSA44) {
                 if (!seenWitnesses.add(wid)) continue;
-                if (policy != null) {
-                    String op = policy.operatorForWitness(wid);
-                    if (!op.isEmpty()) seenOperators.add(op);
-                }
+                String declaredOp = policy != null ? policy.operatorForWitness(wid) : "";
+                String op = !declaredOp.isEmpty() ? declaredOp : wid;
+                seenOperators.add(op);
 
+                byte[] keyId = Arrays.copyOfRange(payload, 0, 4);
+                byte[] tsBytes = Arrays.copyOfRange(payload, 4, 12);
+                long ts = Crypto.readUint64BE(payload, 4);
                 byte[] sig = Arrays.copyOfRange(payload, 12, 12 + Crypto.MLDSA44_SIG_SIZE);
+                byte[] msg = Crypto.buildCosignatureMessage(ts, note.canonicalText);
+
+                boolean verified = false;
                 byte[] pubKey = policy != null ? policy.witnessPublicKey(wid) : null;
-                boolean verified = pubKey != null && Crypto.verifyMlDsa44(wid, sig, note.canonicalText, pubKey);
+                if (pubKey != null) {
+                    byte[] expectedKeyId = Crypto.deriveKeyId(wid, Crypto.PAYLOAD_TYPE_MLDSA44, pubKey);
+                    if (!Crypto.keyIdEqual(keyId, expectedKeyId)) {
+                        throw new IllegalStateException("cosignature key_id mismatch for " + wid);
+                    }
+                    verified = Crypto.verifyMlDsa44(wid, sig, msg, pubKey);
+                }
+                if (verified) verifiedOperators.add(op);
                 note.cosignatures.add(new Cosignature(
                     wid,
                     Crypto.PAYLOAD_TYPE_MLDSA44,
-                    Arrays.copyOfRange(payload, 0, 4),
-                    Arrays.copyOfRange(payload, 4, 12),
+                    keyId,
+                    tsBytes,
                     sig,
                     payload,
                     verified
@@ -207,6 +237,7 @@ public final class Parser {
             }
         }
 
-        note.operatorsDistinctCount = (policy != null && !seenOperators.isEmpty()) ? seenOperators.size() : seenWitnesses.size();
+        note.operatorsDistinctCount = seenOperators.size();
+        note.verifiedOperatorsCount = verifiedOperators.size();
     }
 }

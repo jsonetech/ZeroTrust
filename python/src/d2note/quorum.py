@@ -145,7 +145,7 @@ def verify_quorum(
 def classify_error(msg: str) -> int:
     if "log checkpoint signature required" in msg or "log signature required but no log key" in msg:
         return EXIT_POLICY
-    if "log signature invalid" in msg or "root differs" in msg:
+    if "log signature invalid" in msg or "key_id mismatch" in msg or "root differs" in msg:
         return EXIT_CRYPTO
     if "at least 2 witness cosignatures" in msg or "needs at least 2 witness cosignatures" in msg:
         return EXIT_QUORUM

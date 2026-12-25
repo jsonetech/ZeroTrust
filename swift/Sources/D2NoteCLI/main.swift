@@ -21,11 +21,23 @@ var i = 0
 while i < args.count {
     let arg = args[i]
     if arg == "verify" { i += 1; continue }
-    if arg == "--policy", i + 1 < args.count {
+    if arg == "--policy" {
+        guard i + 1 < args.count else {
+            FileHandle.standardError.write(Data("FAIL: --policy requires a file path\n".utf8))
+            exit(Int32(D2NoteQuorum.exitUsage))
+        }
         i += 1; policyFile = args[i]
-    } else if arg == "--note", i + 1 < args.count {
+    } else if arg == "--note" {
+        guard i + 1 < args.count else {
+            FileHandle.standardError.write(Data("FAIL: --note requires a file path\n".utf8))
+            exit(Int32(D2NoteQuorum.exitUsage))
+        }
         i += 1; noteFile = args[i]
-    } else if arg == "--witness-keys", i + 1 < args.count {
+    } else if arg == "--witness-keys" {
+        guard i + 1 < args.count else {
+            FileHandle.standardError.write(Data("FAIL: --witness-keys requires a directory path\n".utf8))
+            exit(Int32(D2NoteQuorum.exitUsage))
+        }
         i += 1; witnessKeysDir = args[i]
     } else if arg == "--json" {
         jsonOutput = true
@@ -36,17 +48,25 @@ while i < args.count {
         bundleDir = arg
     } else if witnessKeysDir == nil {
         witnessKeysDir = arg
+    } else {
+        FileHandle.standardError.write(Data("FAIL: unexpected positional argument: \(arg)\n".utf8))
+        exit(Int32(D2NoteQuorum.exitUsage))
     }
     i += 1
 }
 
 var policy: Policy?
 if let policyFile {
+    let data: Data
     do {
-        policy = try Policy.load(path: policyFile)
+        data = try Data(contentsOf: URL(fileURLWithPath: policyFile))
     } catch {
-        let v = failVerdict(D2NoteQuorum.exitRead, "policy not readable: \(error.localizedDescription)")
-        emit(v)
+        emit(failVerdict(D2NoteQuorum.exitRead, "policy not readable: \(error.localizedDescription)"))
+    }
+    do {
+        policy = try Policy.parseJSON(data)
+    } catch {
+        emit(failVerdict(D2NoteQuorum.exitFormat, "policy invalid: \(error.localizedDescription)"))
     }
 }
 
@@ -78,6 +98,7 @@ if let bundleDir {
     guard let cpObj = try? JSONSerialization.jsonObject(with: cpData) as? [String: Any],
           let rootHex = cpObj["root"] as? String,
           rootHex.count == 64,
+          rootHex.unicodeScalars.allSatisfy({ ($0.value >= 48 && $0.value <= 57) || ($0.value >= 97 && $0.value <= 102) }),
           let ts = cpObj["tree_size"] as? UInt64,
           let li = cpObj["leaf_index"] as? UInt64 else {
         emit(failVerdict(D2NoteQuorum.exitFormat, "checkpoint.json invalid fields"))

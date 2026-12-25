@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/mldsa"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"os"
 	"path/filepath"
@@ -43,18 +44,24 @@ func registrarTestigo(t *testing.T, wid string, typ byte, mensaje []byte, wkDir 
 	pubHex = hex.EncodeToString(pub)
 	keyID = DerivarKeyID(wid, typ, pub)
 
+	const testTS uint64 = 1735140000
 	var payload []byte
 	switch typ {
 	case 0x04:
-		// 0x04 = payload puro de 64 bytes (sin key_id embebido)
-		sig := ed25519.Sign(priv, mensaje)
-		payload = sig
+		// Canonical D2 0x04: key_id[4] || timestamp_be[8] || signature[64] = 76 bytes
+		tsBytes := make([]byte, 8)
+		binary.BigEndian.PutUint64(tsBytes, testTS)
+		msg := ConstruirMensajeCosignatura(testTS, mensaje)
+		sig := ed25519.Sign(priv, msg)
+		payload = append(append(append([]byte(nil), keyID...), tsBytes...), sig...)
 	case 0x06:
+		tsBytes := make([]byte, 8)
+		binary.BigEndian.PutUint64(tsBytes, testTS)
 		sig := make([]byte, MLDSA44SignatureSize)
-		payload = append(append(keyID, make([]byte, 8)...), sig...)
+		payload = append(append(append([]byte(nil), keyID...), tsBytes...), sig...)
 	case 0x01:
 		sig := make([]byte, 64)
-		payload = append(keyID, sig...)
+		payload = append(append([]byte(nil), keyID...), sig...)
 	}
 
 	if wkDir != "" {
@@ -448,7 +455,7 @@ func TestT12_CRLFEnCheckpointNote(t *testing.T) {
 
 	witnessKeys, _ := LeerClavesWitness(wkDir)
 
-	if err := ProcesarFirmas(note, lineasFirma(noteText), policyFromKeys(witnessKeys)); err != nil {
+	if err := ProcesarFirmas(note, lineasFirma(normalizada), policyFromKeys(witnessKeys)); err != nil {
 		t.Fatalf("ProcesarFirmas con CRLF: %v", err)
 	}
 
@@ -533,9 +540,12 @@ func TestTipoDePayload(t *testing.T) {
 	if err != nil || typ != 0x01 {
 		t.Fatalf("68 bytes debe ser 0x01, obtuvo %v %v", typ, err)
 	}
-	typ, err = TipoDePayload(make([]byte, 64))
+	typ, err = TipoDePayload(make([]byte, Ed25519CosigPayloadSize))
 	if err != nil || typ != 0x04 {
-		t.Fatalf("64 bytes debe ser 0x04, obtuvo %v %v", typ, err)
+		t.Fatalf("76 bytes debe ser 0x04, obtuvo %v %v", typ, err)
+	}
+	if _, err := TipoDePayload(make([]byte, 64)); err == nil {
+		t.Fatal("64 bytes raw 0x04 debe fallar bajo spec D2 canónica")
 	}
 	typ, err = TipoDePayload(make([]byte, MLDSA44PayloadSize))
 	if err != nil || typ != 0x06 {
@@ -781,6 +791,10 @@ func TestSecurity_FailOpenConClaves(t *testing.T) {
 	// Generar claves pero firmar con clave distinta (ninguna cosignatura verificará).
 	pubA, privA, _ := ed25519.GenerateKey(nil)
 	pubB, _, _ := ed25519.GenerateKey(nil)
+	kidA := DerivarKeyID("w-a", 0x04, pubA)
+	kidB := DerivarKeyID("w-b", 0x04, pubB)
+	tsBytes := make([]byte, 8)
+	binary.BigEndian.PutUint64(tsBytes, 1735140000)
 	sigA := ed25519.Sign(privA, []byte("otro-mensaje")) // firma inválida para este mensaje
 	sigB := make([]byte, 64)                            // bytes aleatorios: no verificará
 	for i := range sigB {
@@ -794,8 +808,10 @@ func TestSecurity_FailOpenConClaves(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	payloadA := base64.StdEncoding.EncodeToString(sigA)
-	payloadB := base64.StdEncoding.EncodeToString(sigB)
+	payloadABytes := append(append(append([]byte(nil), kidA...), tsBytes...), sigA...)
+	payloadBBytes := append(append(append([]byte(nil), kidB...), tsBytes...), sigB...)
+	payloadA := base64.StdEncoding.EncodeToString(payloadABytes)
+	payloadB := base64.StdEncoding.EncodeToString(payloadBBytes)
 
 	noteText := construirNotaD2(origin, 9, rootB64, []string{"w-a " + payloadA, "w-b " + payloadB})
 	dir := crearBundleTemp(t, noteText, 9, root, 4)
@@ -844,7 +860,11 @@ func TestMLDSA44_RealKeySignAndVerifyQuorum(t *testing.T) {
 	if len(pubML) != MLDSA44PublicKeySize {
 		t.Fatalf("expected ML-DSA-44 public key %d bytes, got %d", MLDSA44PublicKeySize, len(pubML))
 	}
-	sigML, err := skML.Sign(nil, mensaje, nil)
+	const testTS uint64 = 1735140000
+	tsBytes := make([]byte, 8)
+	binary.BigEndian.PutUint64(tsBytes, testTS)
+	cosigMsg := ConstruirMensajeCosignatura(testTS, mensaje)
+	sigML, err := skML.Sign(nil, cosigMsg, nil)
 	if err != nil {
 		t.Fatalf("mldsa.Sign: %v", err)
 	}
@@ -853,7 +873,7 @@ func TestMLDSA44_RealKeySignAndVerifyQuorum(t *testing.T) {
 	}
 
 	keyIDML := DerivarKeyID("w-mldsa", 0x06, pubML)
-	payloadML := append(append(append([]byte(nil), keyIDML...), make([]byte, 8)...), sigML...)
+	payloadML := append(append(append([]byte(nil), keyIDML...), tsBytes...), sigML...)
 	payloadMLB64 := base64.StdEncoding.EncodeToString(payloadML)
 
 	wkDir := t.TempDir()

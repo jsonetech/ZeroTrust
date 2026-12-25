@@ -76,7 +76,7 @@ public enum D2NoteQuorum {
         if msg.contains("log checkpoint signature required") || msg.contains("log signature required but no log key") {
             return exitPolicy
         }
-        if msg.contains("log signature invalid") || msg.contains("root differs") {
+        if msg.contains("log signature invalid") || msg.contains("key_id mismatch") || msg.contains("root differs") {
             return exitCrypto
         }
         if msg.contains("at least 2 witness cosignatures") || msg.contains("needs at least 2 witness cosignatures") {
@@ -84,6 +84,7 @@ public enum D2NoteQuorum {
         }
         if msg.contains("invalid D2 signature line") || msg.contains("blank line") ||
             msg.contains("not base64") || msg.contains("does not match origin") ||
+            msg.contains("payload length not supported") || msg.contains("witness_id") ||
             msg.contains("requires a blank line") || msg.contains("truncated") {
             return exitFormat
         }

@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import hmac
 import re
 
 from cryptography.exceptions import InvalidSignature
@@ -12,10 +13,12 @@ from dilithium_py.ml_dsa import ML_DSA_44
 EM_DASH = "\u2014"
 ED25519_PUBKEY_SIZE = 32
 ED25519_SIG_SIZE = 64
+ED25519_COSIG_PAYLOAD_SIZE = 4 + 8 + ED25519_SIG_SIZE  # 76
 LOG_SIG_PAYLOAD_SIZE = 68
 MLDSA44_PUBKEY_SIZE = 1312
 MLDSA44_SIG_SIZE = 2420
 MLDSA44_PAYLOAD_SIZE = 4 + 8 + MLDSA44_SIG_SIZE  # 2432
+COSIGNATURE_DOMAIN = "cosignature/v1"
 
 PAYLOAD_TYPE_LOG = 0x01
 PAYLOAD_TYPE_ED25519 = 0x04
@@ -33,6 +36,18 @@ def derive_key_id(name: str, typ: int, public_key: bytes) -> bytes:
     h.update(bytes([typ & 0xFF]))
     h.update(public_key)
     return h.digest()[:4]
+
+
+def key_id_equal(got: bytes, expected: bytes) -> bool:
+    return len(got) == 4 and len(expected) == 4 and hmac.compare_digest(got, expected)
+
+
+def is_zero_key(pub: bytes) -> bool:
+    return all(b == 0 for b in pub)
+
+
+def build_cosignature_message(timestamp: int, canonical_text: bytes) -> bytes:
+    return f"{COSIGNATURE_DOMAIN}\ntime {timestamp}\n".encode("utf-8") + canonical_text
 
 
 def decode_base64_strict(b64: str) -> bytes:
@@ -93,7 +108,7 @@ def classify_payload(payload: bytes) -> int:
     length = len(payload)
     if length == LOG_SIG_PAYLOAD_SIZE:
         return PAYLOAD_TYPE_LOG
-    if length == ED25519_SIG_SIZE:
+    if length == ED25519_COSIG_PAYLOAD_SIZE:
         return PAYLOAD_TYPE_ED25519
     if length == MLDSA44_PAYLOAD_SIZE:
         return PAYLOAD_TYPE_MLDSA44

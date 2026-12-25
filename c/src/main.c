@@ -27,30 +27,66 @@ static char *read_file(const char *path, size_t *out_len) {
     return buf;
 }
 
+static void print_json_escaped(const char *s) {
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        switch (*p) {
+            case '"':  fputs("\\\"", stdout); break;
+            case '\\': fputs("\\\\", stdout); break;
+            case '\b': fputs("\\b", stdout);  break;
+            case '\f': fputs("\\f", stdout);  break;
+            case '\n': fputs("\\n", stdout);  break;
+            case '\r': fputs("\\r", stdout);  break;
+            case '\t': fputs("\\t", stdout);  break;
+            default:
+                if (*p < 0x20) {
+                    fprintf(stdout, "\\u%04x", *p);
+                } else {
+                    fputc(*p, stdout);
+                }
+        }
+    }
+}
+
+static bool is_lowercase_hex64(const char *s, size_t len) {
+    if (len != 64) return false;
+    for (size_t i = 0; i < 64; i++) {
+        char c = s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    return true;
+}
+
 static void print_verdict(const d2note_verdict_t *v, bool json_out, const d2note_note_t *note) {
     if (json_out) {
         char root_hex[65] = "";
         if (note && !note->is_legacy) d2note_hex_encode(note->root, 32, root_hex);
-        printf("{\n"
-               "  \"ok\": %s,\n"
-               "  \"status\": \"%s\",\n"
-               "  \"exit_code\": %d,\n"
-               "  \"cosignatures\": %zu,\n"
-               "  \"verified\": %zu,\n"
-               "  \"legacy\": %s,\n"
-               "  \"log_verified\": %s,\n"
-               "  \"root\": \"%s\",\n"
-               "  \"message\": \"%s\"\n"
-               "}\n",
-               v->ok ? "true" : "false",
-               v->status,
-               v->exit_code,
-               v->cosignatures,
-               v->verified,
-               v->legacy ? "true" : "false",
-               v->log_verified ? "true" : "false",
-               root_hex,
-               v->message);
+        fputs("{\n  \"ok\": ", stdout);
+        fputs(v->ok ? "true" : "false", stdout);
+        fputs(",\n  \"status\": \"", stdout);
+        print_json_escaped(v->status ? v->status : "FAIL");
+        fprintf(stdout, "\",\n  \"exit_code\": %d,\n", v->exit_code);
+        if (note && note->origin) {
+            fputs("  \"origin\": \"", stdout);
+            print_json_escaped(note->origin);
+            fputs("\",\n", stdout);
+        }
+        if (note && !note->is_legacy) {
+            fprintf(stdout, "  \"tree_size\": %" PRIu64 ",\n", note->tree_size);
+        }
+        fprintf(stdout,
+                "  \"cosignatures\": %zu,\n"
+                "  \"verified\": %zu,\n"
+                "  \"legacy\": %s,\n"
+                "  \"log_verified\": %s,\n"
+                "  \"root\": \"%s\",\n"
+                "  \"message\": \"",
+                v->cosignatures,
+                v->verified,
+                v->legacy ? "true" : "false",
+                v->log_verified ? "true" : "false",
+                root_hex);
+        print_json_escaped(v->message);
+        fputs("\"\n}\n", stdout);
     } else if (v->ok) {
         printf("%s\n", v->message);
     } else {
@@ -72,11 +108,14 @@ int main(int argc, char **argv) {
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "verify") == 0) continue;
-        if (strcmp(argv[i], "--policy") == 0 && i + 1 < argc) {
+        if (strcmp(argv[i], "--policy") == 0) {
+            if (i + 1 >= argc) { fprintf(stderr, "FAIL: --policy requires a file path\n"); return D2NOTE_EXIT_USAGE; }
             policy_file = argv[++i];
-        } else if (strcmp(argv[i], "--note") == 0 && i + 1 < argc) {
+        } else if (strcmp(argv[i], "--note") == 0) {
+            if (i + 1 >= argc) { fprintf(stderr, "FAIL: --note requires a file path\n"); return D2NOTE_EXIT_USAGE; }
             note_file = argv[++i];
-        } else if (strcmp(argv[i], "--witness-keys") == 0 && i + 1 < argc) {
+        } else if (strcmp(argv[i], "--witness-keys") == 0) {
+            if (i + 1 >= argc) { fprintf(stderr, "FAIL: --witness-keys requires a directory path\n"); return D2NOTE_EXIT_USAGE; }
             witness_keys_dir = argv[++i];
         } else if (strcmp(argv[i], "--json") == 0) {
             json_out = true;
@@ -102,7 +141,8 @@ int main(int argc, char **argv) {
     d2note_policy_t *policy = NULL;
     if (policy_file) {
         if (!d2note_policy_load(policy_file, &policy, err, sizeof(err))) {
-            d2note_verdict_t v = { .ok = false, .status = "FAIL", .exit_code = D2NOTE_EXIT_READ };
+            int code = strstr(err, "not readable") ? D2NOTE_EXIT_READ : D2NOTE_EXIT_FORMAT;
+            d2note_verdict_t v = { .ok = false, .status = "FAIL", .exit_code = code };
             snprintf(v.message, sizeof(v.message), "%s", err);
             print_verdict(&v, json_out, NULL);
             return v.exit_code;
@@ -136,7 +176,7 @@ int main(int argc, char **argv) {
         const jm_value_t *r = jm_obj_get(cp, "root");
         const jm_value_t *ts = jm_obj_get(cp, "tree_size");
         const jm_value_t *li = jm_obj_get(cp, "leaf_index");
-        if (!r || r->type != JM_STRING || r->str_len != 64 || !ts || !ts->is_uint || !li || !li->is_uint) {
+        if (!r || r->type != JM_STRING || !is_lowercase_hex64(r->str_val, r->str_len) || !ts || !ts->is_uint || !li || !li->is_uint) {
             jm_free(cp);
             d2note_policy_free(policy);
             fprintf(stderr, "FAIL: checkpoint.json invalid fields\n");

@@ -27,6 +27,7 @@ typedef struct {
     size_t cosigs_len;
     bool is_legacy;
     size_t operators_distinct_count;
+    size_t verified_operators_count;
 } d2note_note_t;
 
 void d2note_note_free(d2note_note_t *n);

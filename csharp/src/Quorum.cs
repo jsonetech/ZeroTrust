@@ -172,7 +172,7 @@ public static class Quorum
     {
         if (msg.Contains("log checkpoint signature required") || msg.Contains("log signature required but no log key"))
             return ExitPolicy;
-        if (msg.Contains("log signature invalid") || msg.Contains("root differs"))
+        if (msg.Contains("log signature invalid") || msg.Contains("key_id mismatch") || msg.Contains("root differs"))
             return ExitCrypto;
         if (msg.Contains("at least 2 witness cosignatures") || msg.Contains("needs at least 2 witness cosignatures"))
             return ExitQuorum;

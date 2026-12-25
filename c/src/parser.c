@@ -186,6 +186,9 @@ bool d2note_parse_and_process(
         size_t seen_wit_len = 0;
         char **seen_op = NULL;
         size_t seen_op_len = 0;
+        char **verified_op = NULL;
+        size_t verified_op_len = 0;
+        bool seen_log_sig = false;
 
         for (size_t i = 4; i < lines_len; i++) {
             const char *line = lines[i];
@@ -193,6 +196,7 @@ bool d2note_parse_and_process(
                 snprintf(err_buf, err_cap, "blank line inside signature section");
                 str_list_free(seen_wit, seen_wit_len);
                 str_list_free(seen_op, seen_op_len);
+                str_list_free(verified_op, verified_op_len);
                 goto fail;
             }
             /* Em-dash U+2014 in UTF-8 is E2 80 94, followed by space 0x20 */
@@ -204,6 +208,7 @@ bool d2note_parse_and_process(
                 snprintf(err_buf, err_cap, "invalid D2 signature line '%s'", line);
                 str_list_free(seen_wit, seen_wit_len);
                 str_list_free(seen_op, seen_op_len);
+                str_list_free(verified_op, verified_op_len);
                 goto fail;
             }
 
@@ -213,6 +218,7 @@ bool d2note_parse_and_process(
                 snprintf(err_buf, err_cap, "invalid D2 signature line '%s'", line);
                 str_list_free(seen_wit, seen_wit_len);
                 str_list_free(seen_op, seen_op_len);
+                str_list_free(verified_op, verified_op_len);
                 goto fail;
             }
             char *wid = dup_str_n(rest, (size_t)(sp - rest));
@@ -222,6 +228,7 @@ bool d2note_parse_and_process(
                 snprintf(err_buf, err_cap, "invalid D2 signature line '%s'", line);
                 str_list_free(seen_wit, seen_wit_len);
                 str_list_free(seen_op, seen_op_len);
+                str_list_free(verified_op, verified_op_len);
                 goto fail;
             }
 
@@ -232,6 +239,7 @@ bool d2note_parse_and_process(
                 free(wid);
                 str_list_free(seen_wit, seen_wit_len);
                 str_list_free(seen_op, seen_op_len);
+                str_list_free(verified_op, verified_op_len);
                 goto fail;
             }
 
@@ -242,6 +250,7 @@ bool d2note_parse_and_process(
                 free(payload);
                 str_list_free(seen_wit, seen_wit_len);
                 str_list_free(seen_op, seen_op_len);
+                str_list_free(verified_op, verified_op_len);
                 goto fail;
             }
 
@@ -252,13 +261,16 @@ bool d2note_parse_and_process(
                     free(payload);
                     str_list_free(seen_wit, seen_wit_len);
                     str_list_free(seen_op, seen_op_len);
+                    str_list_free(verified_op, verified_op_len);
                     goto fail;
                 }
-                if (!str_list_add(&seen_wit, &seen_wit_len, wid)) {
+                if (seen_log_sig) {
                     free(wid);
                     free(payload);
                     continue;
                 }
+                seen_log_sig = true;
+                const uint8_t *kid = payload;
                 const uint8_t *sig = payload + 4;
                 if (policy) {
                     const d2note_log_vkey_t *lv = d2note_policy_log_for_origin(policy, note->origin);
@@ -268,6 +280,18 @@ bool d2note_parse_and_process(
                         free(payload);
                         str_list_free(seen_wit, seen_wit_len);
                         str_list_free(seen_op, seen_op_len);
+                        str_list_free(verified_op, verified_op_len);
+                        goto fail;
+                    }
+                    uint8_t expected_kid[4];
+                    d2note_derive_key_id(wid, strlen(wid), D2NOTE_TYPE_LOG, lv->public_key, 32, expected_kid);
+                    if (!d2note_key_id_equal(kid, expected_kid)) {
+                        snprintf(err_buf, err_cap, "log signature key_id mismatch for origin %s", note->origin);
+                        free(wid);
+                        free(payload);
+                        str_list_free(seen_wit, seen_wit_len);
+                        str_list_free(seen_op, seen_op_len);
+                        str_list_free(verified_op, verified_op_len);
                         goto fail;
                     }
                     if (!d2note_verify_ed25519(lv->public_key, 32, note->canonical_text, note->canonical_text_len, sig, 64)) {
@@ -276,24 +300,12 @@ bool d2note_parse_and_process(
                         free(payload);
                         str_list_free(seen_wit, seen_wit_len);
                         str_list_free(seen_op, seen_op_len);
+                        str_list_free(verified_op, verified_op_len);
                         goto fail;
                     }
                     note->log_signature_verified = true;
                 }
-                d2note_cosignature_t *nc = (d2note_cosignature_t *)realloc(note->cosigs, (note->cosigs_len + 1) * sizeof(d2note_cosignature_t));
-                if (nc) {
-                    note->cosigs = nc;
-                    memset(&nc[note->cosigs_len], 0, sizeof(d2note_cosignature_t));
-                    nc[note->cosigs_len].witness_id = wid;
-                    nc[note->cosigs_len].type = typ;
-                    d2note_derive_key_id(wid, strlen(wid), typ, (const uint8_t *)note->origin, strlen(note->origin), nc[note->cosigs_len].key_id);
-                    nc[note->cosigs_len].signature = (uint8_t *)malloc(64);
-                    memcpy(nc[note->cosigs_len].signature, sig, 64);
-                    nc[note->cosigs_len].signature_len = 64;
-                    note->cosigs_len++;
-                } else {
-                    free(wid);
-                }
+                free(wid);
                 free(payload);
             } else if (typ == D2NOTE_TYPE_ED25519) {
                 if (!str_list_add(&seen_wit, &seen_wit_len, wid)) {
@@ -301,52 +313,104 @@ bool d2note_parse_and_process(
                     free(payload);
                     continue;
                 }
-                if (policy) {
-                    const char *op = d2note_policy_operator_for_witness(policy, wid);
-                    if (op && op[0] != '\0') str_list_add(&seen_op, &seen_op_len, op);
+                const char *declared_op = policy ? d2note_policy_operator_for_witness(policy, wid) : NULL;
+                const char *op = (declared_op && declared_op[0] != '\0') ? declared_op : wid;
+                str_list_add(&seen_op, &seen_op_len, op);
+
+                const uint8_t *kid = payload;
+                uint64_t ts = d2note_read_u64_be(payload + 4);
+                const uint8_t *sig = payload + 12;
+                size_t msg_len = 0;
+                uint8_t *msg = d2note_build_cosig_message(ts, note->canonical_text, note->canonical_text_len, &msg_len);
+                if (!msg) {
+                    free(wid); free(payload);
+                    str_list_free(seen_wit, seen_wit_len);
+                    str_list_free(seen_op, seen_op_len);
+                    str_list_free(verified_op, verified_op_len);
+                    goto fail;
                 }
                 bool verified = false;
                 const d2note_witness_policy_t *wp = d2note_policy_witness_by_name(policy, wid);
                 if (wp) {
-                    verified = d2note_verify_ed25519(wp->public_key, wp->public_key_len, note->canonical_text, note->canonical_text_len, payload, 64);
+                    uint8_t expected_kid[4];
+                    d2note_derive_key_id(wid, strlen(wid), D2NOTE_TYPE_ED25519, wp->public_key, wp->public_key_len, expected_kid);
+                    if (!d2note_key_id_equal(kid, expected_kid)) {
+                        snprintf(err_buf, err_cap, "cosignature key_id mismatch for %s", wid);
+                        free(msg); free(wid); free(payload);
+                        str_list_free(seen_wit, seen_wit_len);
+                        str_list_free(seen_op, seen_op_len);
+                        str_list_free(verified_op, verified_op_len);
+                        goto fail;
+                    }
+                    verified = d2note_verify_ed25519(wp->public_key, wp->public_key_len, msg, msg_len, sig, 64);
                 }
+                free(msg);
+                if (verified) str_list_add(&verified_op, &verified_op_len, op);
+
                 d2note_cosignature_t *nc = (d2note_cosignature_t *)realloc(note->cosigs, (note->cosigs_len + 1) * sizeof(d2note_cosignature_t));
                 if (nc) {
                     note->cosigs = nc;
                     memset(&nc[note->cosigs_len], 0, sizeof(d2note_cosignature_t));
                     nc[note->cosigs_len].witness_id = wid;
                     nc[note->cosigs_len].type = typ;
-                    nc[note->cosigs_len].signature = payload;
+                    memcpy(nc[note->cosigs_len].key_id, kid, 4);
+                    memcpy(nc[note->cosigs_len].timestamp, payload + 4, 8);
+                    nc[note->cosigs_len].signature = (uint8_t *)malloc(64);
+                    memcpy(nc[note->cosigs_len].signature, sig, 64);
                     nc[note->cosigs_len].signature_len = 64;
                     nc[note->cosigs_len].verified = verified;
                     note->cosigs_len++;
                 } else {
                     free(wid);
-                    free(payload);
                 }
+                free(payload);
             } else if (typ == D2NOTE_TYPE_MLDSA44) {
                 if (!str_list_add(&seen_wit, &seen_wit_len, wid)) {
                     free(wid);
                     free(payload);
                     continue;
                 }
-                if (policy) {
-                    const char *op = d2note_policy_operator_for_witness(policy, wid);
-                    if (op && op[0] != '\0') str_list_add(&seen_op, &seen_op_len, op);
-                }
+                const char *declared_op = policy ? d2note_policy_operator_for_witness(policy, wid) : NULL;
+                const char *op = (declared_op && declared_op[0] != '\0') ? declared_op : wid;
+                str_list_add(&seen_op, &seen_op_len, op);
+
+                const uint8_t *kid = payload;
+                uint64_t ts = d2note_read_u64_be(payload + 4);
                 const uint8_t *sig = payload + 12;
+                size_t msg_len = 0;
+                uint8_t *msg = d2note_build_cosig_message(ts, note->canonical_text, note->canonical_text_len, &msg_len);
+                if (!msg) {
+                    free(wid); free(payload);
+                    str_list_free(seen_wit, seen_wit_len);
+                    str_list_free(seen_op, seen_op_len);
+                    str_list_free(verified_op, verified_op_len);
+                    goto fail;
+                }
                 bool verified = false;
                 const d2note_witness_policy_t *wp = d2note_policy_witness_by_name(policy, wid);
                 if (wp) {
-                    verified = d2note_verify_mldsa44(wp->public_key, wp->public_key_len, note->canonical_text, note->canonical_text_len, sig, D2NOTE_MLDSA44_SIG_SIZE);
+                    uint8_t expected_kid[4];
+                    d2note_derive_key_id(wid, strlen(wid), D2NOTE_TYPE_MLDSA44, wp->public_key, wp->public_key_len, expected_kid);
+                    if (!d2note_key_id_equal(kid, expected_kid)) {
+                        snprintf(err_buf, err_cap, "cosignature key_id mismatch for %s", wid);
+                        free(msg); free(wid); free(payload);
+                        str_list_free(seen_wit, seen_wit_len);
+                        str_list_free(seen_op, seen_op_len);
+                        str_list_free(verified_op, verified_op_len);
+                        goto fail;
+                    }
+                    verified = d2note_verify_mldsa44(wp->public_key, wp->public_key_len, msg, msg_len, sig, D2NOTE_MLDSA44_SIG_SIZE);
                 }
+                free(msg);
+                if (verified) str_list_add(&verified_op, &verified_op_len, op);
+
                 d2note_cosignature_t *nc = (d2note_cosignature_t *)realloc(note->cosigs, (note->cosigs_len + 1) * sizeof(d2note_cosignature_t));
                 if (nc) {
                     note->cosigs = nc;
                     memset(&nc[note->cosigs_len], 0, sizeof(d2note_cosignature_t));
                     nc[note->cosigs_len].witness_id = wid;
                     nc[note->cosigs_len].type = typ;
-                    memcpy(nc[note->cosigs_len].key_id, payload, 4);
+                    memcpy(nc[note->cosigs_len].key_id, kid, 4);
                     memcpy(nc[note->cosigs_len].timestamp, payload + 4, 8);
                     nc[note->cosigs_len].signature = (uint8_t *)malloc(D2NOTE_MLDSA44_SIG_SIZE);
                     memcpy(nc[note->cosigs_len].signature, sig, D2NOTE_MLDSA44_SIG_SIZE);
@@ -360,9 +424,11 @@ bool d2note_parse_and_process(
             }
         }
 
-        note->operators_distinct_count = (policy && seen_op_len > 0) ? seen_op_len : seen_wit_len;
+        note->operators_distinct_count = seen_op_len;
+        note->verified_operators_count = verified_op_len;
         str_list_free(seen_wit, seen_wit_len);
         str_list_free(seen_op, seen_op_len);
+        str_list_free(verified_op, verified_op_len);
     }
 
     str_list_free(lines, lines_len);
@@ -376,17 +442,9 @@ fail:
 }
 
 size_t d2note_distinct_cosignatures(const d2note_note_t *n) {
-    if (n->operators_distinct_count > 0) return n->operators_distinct_count;
-    return n->cosigs_len;
+    return n->operators_distinct_count;
 }
 
 size_t d2note_verified_cosignatures(const d2note_note_t *n) {
-    size_t count = 0;
-    for (size_t i = 0; i < n->cosigs_len; i++) {
-        if ((n->cosigs[i].type == D2NOTE_TYPE_ED25519 || n->cosigs[i].type == D2NOTE_TYPE_MLDSA44) &&
-            n->cosigs[i].verified) {
-            count++;
-        }
-    }
-    return count;
+    return n->verified_operators_count;
 }

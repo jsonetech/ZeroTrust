@@ -8,9 +8,11 @@ from .crypto import (
     PAYLOAD_TYPE_ED25519,
     PAYLOAD_TYPE_LOG,
     PAYLOAD_TYPE_MLDSA44,
+    build_cosignature_message,
     classify_payload,
     decode_base64_strict,
     derive_key_id,
+    key_id_equal,
     validate_witness_id,
     verify_ed25519,
     verify_mldsa44,
@@ -47,20 +49,21 @@ class CheckpointNote:
     cosignatures: list[Cosignature] = field(default_factory=list)
     is_legacy: bool = False
     operators_distinct_count: int = 0
+    verified_operators_count: int = 0
 
     def distinct_cosignatures(self) -> int:
-        if self.operators_distinct_count > 0:
+        if self.operators_distinct_count > 0 or not self.cosignatures:
             return self.operators_distinct_count
-        return len({c.witness_id for c in self.cosignatures})
-
-    def verified_cosignatures(self) -> int:
         return len(
             {
                 c.witness_id
                 for c in self.cosignatures
-                if c.type in (PAYLOAD_TYPE_ED25519, PAYLOAD_TYPE_MLDSA44) and c.verified
+                if c.type in (PAYLOAD_TYPE_ED25519, PAYLOAD_TYPE_MLDSA44)
             }
         )
+
+    def verified_cosignatures(self) -> int:
+        return self.verified_operators_count
 
 
 def normalize_line_endings(text: str) -> str:
@@ -120,6 +123,8 @@ def process_signatures(note: CheckpointNote, sig_lines: list[str], policy: Polic
 
     seen_witnesses: set[str] = set()
     seen_operators: set[str] = set()
+    verified_operators: set[str] = set()
+    seen_log_sig = False
 
     for line in sig_lines[1:]:
         if line == "":
@@ -151,10 +156,11 @@ def process_signatures(note: CheckpointNote, sig_lines: list[str], policy: Polic
         if typ == PAYLOAD_TYPE_LOG:
             if wid != note.origin:
                 raise ValueError("log signature witness_id does not match origin")
-            if wid in seen_witnesses:
+            if seen_log_sig:
                 continue
-            seen_witnesses.add(wid)
+            seen_log_sig = True
 
+            key_id = payload[0:4]
             sig = payload[4:68]
             if policy is not None:
                 log_vkey = policy.log_vkey_for_origin(note.origin)
@@ -162,43 +168,46 @@ def process_signatures(note: CheckpointNote, sig_lines: list[str], policy: Polic
                     raise ValueError(
                         f"log signature required but no log key declared in policy for origin {note.origin}"
                     )
+                expected_key_id = derive_key_id(wid, PAYLOAD_TYPE_LOG, log_vkey.public_key)
+                if not key_id_equal(key_id, expected_key_id):
+                    raise ValueError(f"log signature key_id mismatch for origin {note.origin}")
                 if not verify_ed25519(wid, sig, note.canonical_text, log_vkey.public_key):
                     raise ValueError(f"log signature invalid for origin {note.origin}")
                 note.log_signature_verified = True
 
-            key_id = derive_key_id(wid, PAYLOAD_TYPE_LOG, note.origin.encode("utf-8"))
             note.log_signature = LogSignature(witness_id=wid, key_id=key_id, signature=sig)
-            note.cosignatures.append(
-                Cosignature(
-                    witness_id=wid,
-                    type=PAYLOAD_TYPE_LOG,
-                    key_id=key_id,
-                    signature=sig,
-                    payload=payload,
-                    verified=False,
-                )
-            )
 
         elif typ == PAYLOAD_TYPE_ED25519:
             if wid in seen_witnesses:
                 continue
             seen_witnesses.add(wid)
 
-            if policy is not None:
-                op = policy.operator_for_witness(wid)
-                if op:
-                    seen_operators.add(op)
+            op = (policy.operator_for_witness(wid) if policy is not None else "") or wid
+            seen_operators.add(op)
+
+            key_id = payload[0:4]
+            ts_bytes = payload[4:12]
+            ts = int.from_bytes(ts_bytes, "big")
+            sig = payload[12:76]
+            msg = build_cosignature_message(ts, note.canonical_text)
 
             verified = False
             pub_key = policy.witness_public_key(wid) if policy is not None else None
             if pub_key is not None:
-                verified = verify_ed25519(wid, payload, note.canonical_text, pub_key)
+                expected_key_id = derive_key_id(wid, PAYLOAD_TYPE_ED25519, pub_key)
+                if not key_id_equal(key_id, expected_key_id):
+                    raise ValueError(f"cosignature key_id mismatch for {wid}")
+                verified = verify_ed25519(wid, sig, msg, pub_key)
+            if verified:
+                verified_operators.add(op)
 
             note.cosignatures.append(
                 Cosignature(
                     witness_id=wid,
                     type=PAYLOAD_TYPE_ED25519,
-                    signature=payload,
+                    key_id=key_id,
+                    timestamp=ts_bytes,
+                    signature=sig,
                     payload=payload,
                     verified=verified,
                 )
@@ -209,29 +218,36 @@ def process_signatures(note: CheckpointNote, sig_lines: list[str], policy: Polic
                 continue
             seen_witnesses.add(wid)
 
-            if policy is not None:
-                op = policy.operator_for_witness(wid)
-                if op:
-                    seen_operators.add(op)
+            op = (policy.operator_for_witness(wid) if policy is not None else "") or wid
+            seen_operators.add(op)
 
+            key_id = payload[0:4]
+            ts_bytes = payload[4:12]
+            ts = int.from_bytes(ts_bytes, "big")
             sig = payload[12 : 12 + MLDSA44_SIG_SIZE]
+            msg = build_cosignature_message(ts, note.canonical_text)
+
             verified = False
             pub_key = policy.witness_public_key(wid) if policy is not None else None
             if pub_key is not None:
-                verified = verify_mldsa44(wid, sig, note.canonical_text, pub_key)
+                expected_key_id = derive_key_id(wid, PAYLOAD_TYPE_MLDSA44, pub_key)
+                if not key_id_equal(key_id, expected_key_id):
+                    raise ValueError(f"cosignature key_id mismatch for {wid}")
+                verified = verify_mldsa44(wid, sig, msg, pub_key)
+            if verified:
+                verified_operators.add(op)
 
             note.cosignatures.append(
                 Cosignature(
                     witness_id=wid,
                     type=PAYLOAD_TYPE_MLDSA44,
-                    key_id=payload[0:4],
-                    timestamp=payload[4:12],
+                    key_id=key_id,
+                    timestamp=ts_bytes,
                     signature=sig,
                     payload=payload,
                     verified=verified,
                 )
             )
 
-    note.operators_distinct_count = (
-        len(seen_operators) if policy is not None and seen_operators else len(seen_witnesses)
-    )
+    note.operators_distinct_count = len(seen_operators)
+    note.verified_operators_count = len(verified_operators)

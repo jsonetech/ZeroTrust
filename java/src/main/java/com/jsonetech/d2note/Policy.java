@@ -51,12 +51,19 @@ public final class Policy {
 
         JsonNode logs = root.get("logs");
         if (logs != null && logs.isArray()) {
+            Set<String> seenLogs = new HashSet<>();
             for (JsonNode lg : logs) {
                 String origin = lg.get("origin").asText();
+                if (origin.isEmpty()) throw new IllegalArgumentException("log origin must not be empty");
+                if (!seenLogs.add(origin)) throw new IllegalArgumentException("duplicate log origin: " + origin);
                 byte[] pk = Crypto.decodePublicKey32(lg.get("public_key").asText());
+                if (Crypto.isZeroKey(pk)) throw new IllegalArgumentException("log public_key for " + origin + " must not be all zeros");
                 byte[] keyId = Crypto.decodeHex(lg.get("key_id").asText());
                 if (keyId.length != 4) {
                     throw new IllegalArgumentException("log key_id for " + origin + " must be 4 hex bytes");
+                }
+                if (!Crypto.keyIdEqual(keyId, Crypto.deriveKeyId(origin, Crypto.PAYLOAD_TYPE_LOG, pk))) {
+                    throw new IllegalArgumentException("log key_id for " + origin + " does not match public_key");
                 }
                 p.logVkeys.add(new LogVkey(origin, keyId, pk));
             }
@@ -64,10 +71,16 @@ public final class Policy {
 
         JsonNode wits = root.get("witnesses");
         if (wits != null && wits.isArray()) {
+            Set<String> seenNames = new HashSet<>();
+            Set<String> seenKeys = new HashSet<>();
             for (JsonNode w : wits) {
                 String name = w.get("name").asText();
                 String operator = w.get("operator").asText();
+                if (name.isEmpty()) throw new IllegalArgumentException("witness name must not be empty");
+                if (!seenNames.add(name)) throw new IllegalArgumentException("duplicate witness name: " + name);
                 byte[] pk = Crypto.decodeWitnessPublicKey(w.get("vkey").asText());
+                if (Crypto.isZeroKey(pk)) throw new IllegalArgumentException("witness vkey for " + name + " must not be all zeros");
+                if (!seenKeys.add(Crypto.bytesToHex(pk))) throw new IllegalArgumentException("duplicate witness public key for " + name);
                 p.witnesses.add(new WitnessPolicy(name, operator, pk));
             }
         }

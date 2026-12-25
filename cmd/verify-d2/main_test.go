@@ -3,11 +3,14 @@ package main
 import (
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/jsonetech/ZeroTrust/cliente-verificador-go-d2-c2sp/internal/d2note"
 )
 
 type manifestFile struct {
@@ -42,8 +45,16 @@ func TestCLI_BundleWithWitnessKeysAndCRLF(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sig1 := base64.StdEncoding.EncodeToString(ed25519.Sign(priv1, msg))
-	sig2 := base64.StdEncoding.EncodeToString(ed25519.Sign(priv2, msg))
+	const ts uint64 = 1735140000
+	tsBytes := make([]byte, 8)
+	binary.BigEndian.PutUint64(tsBytes, ts)
+	cosigMsg := d2note.ConstruirMensajeCosignatura(ts, msg)
+	kid1 := d2note.DerivarKeyID("w1", 0x04, pub1)
+	kid2 := d2note.DerivarKeyID("w2", 0x04, pub2)
+	p1 := append(append(append([]byte(nil), kid1...), tsBytes...), ed25519.Sign(priv1, cosigMsg)...)
+	p2 := append(append(append([]byte(nil), kid2...), tsBytes...), ed25519.Sign(priv2, cosigMsg)...)
+	sig1 := base64.StdEncoding.EncodeToString(p1)
+	sig2 := base64.StdEncoding.EncodeToString(p2)
 
 	if err := os.WriteFile(filepath.Join(wkDir, "w1.hex"), []byte(hex.EncodeToString(pub1)+"\r\n"), 0644); err != nil {
 		t.Fatal(err)

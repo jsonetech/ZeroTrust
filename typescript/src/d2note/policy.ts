@@ -1,10 +1,22 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  PAYLOAD_TYPE_LOG,
+  bytesToHex,
   decodeHex,
   decodePublicKey32,
   decodeWitnessPublicKey,
+  deriveKeyId,
+  isZeroKey,
+  keyIdEqual,
 } from "./crypto.js";
+
+export class PolicyFormatError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PolicyFormatError";
+  }
+}
 
 export interface LogVkey {
   origin: string;
@@ -42,18 +54,51 @@ interface PolicyJSON {
 }
 
 export function parsePolicyJSON(raw: string): Policy {
-  const pj = JSON.parse(raw) as PolicyJSON;
+  let pj: PolicyJSON;
+  try {
+    pj = JSON.parse(raw) as PolicyJSON;
+  } catch (e) {
+    throw new PolicyFormatError(`invalid policy JSON: ${(e as Error).message}`);
+  }
   const p = new Policy();
+  const seenLogs = new Set<string>();
   for (const lg of pj.logs ?? []) {
-    const pk = decodePublicKey32(lg.public_key);
-    const keyId = decodeHex(lg.key_id);
+    if (!lg.origin) throw new PolicyFormatError("log origin must not be empty");
+    if (seenLogs.has(lg.origin)) throw new PolicyFormatError(`duplicate log origin: ${lg.origin}`);
+    seenLogs.add(lg.origin);
+    let pk: Uint8Array;
+    let keyId: Uint8Array;
+    try {
+      pk = decodePublicKey32(lg.public_key);
+      keyId = decodeHex(lg.key_id);
+    } catch (e) {
+      throw new PolicyFormatError(`log ${lg.origin}: ${(e as Error).message}`);
+    }
+    if (isZeroKey(pk)) throw new PolicyFormatError(`log public_key for ${lg.origin} must not be all zeros`);
     if (keyId.length !== 4) {
-      throw new Error(`log key_id for ${lg.origin} must be 4 hex bytes`);
+      throw new PolicyFormatError(`log key_id for ${lg.origin} must be 4 hex bytes`);
+    }
+    if (!keyIdEqual(keyId, deriveKeyId(lg.origin, PAYLOAD_TYPE_LOG, pk))) {
+      throw new PolicyFormatError(`log key_id for ${lg.origin} does not match public_key`);
     }
     p.logVkeys.push({ origin: lg.origin, keyId, publicKey: pk });
   }
+  const seenNames = new Set<string>();
+  const seenKeys = new Set<string>();
   for (const w of pj.witnesses ?? []) {
-    const pk = decodeWitnessPublicKey(w.vkey);
+    if (!w.name) throw new PolicyFormatError("witness name must not be empty");
+    if (seenNames.has(w.name)) throw new PolicyFormatError(`duplicate witness name: ${w.name}`);
+    seenNames.add(w.name);
+    let pk: Uint8Array;
+    try {
+      pk = decodeWitnessPublicKey(w.vkey);
+    } catch (e) {
+      throw new PolicyFormatError(`witness ${w.name}: ${(e as Error).message}`);
+    }
+    if (isZeroKey(pk)) throw new PolicyFormatError(`witness vkey for ${w.name} must not be all zeros`);
+    const pkHex = bytesToHex(pk);
+    if (seenKeys.has(pkHex)) throw new PolicyFormatError(`duplicate witness public key for ${w.name}`);
+    seenKeys.add(pkHex);
     p.witnesses.push({ name: w.name, operator: w.operator, publicKey: pk });
   }
   return p;

@@ -1,4 +1,6 @@
 #include "d2note/crypto.h"
+#include <inttypes.h>
+#include <stdio.h>
 
 #include <ctype.h>
 #include <openssl/evp.h>
@@ -192,10 +194,45 @@ bool d2note_decode_witness_pubkey(const char *val, uint8_t **out, size_t *out_le
     return false;
 }
 
+bool d2note_key_id_equal(const uint8_t got[4], const uint8_t expected[4]) {
+    uint8_t diff = 0;
+    for (int i = 0; i < 4; i++) diff |= (uint8_t)(got[i] ^ expected[i]);
+    return diff == 0;
+}
+
+bool d2note_is_zero_key(const uint8_t *pub, size_t len) {
+    uint8_t acc = 0;
+    for (size_t i = 0; i < len; i++) acc |= pub[i];
+    return acc == 0;
+}
+
+uint64_t d2note_read_u64_be(const uint8_t *bytes) {
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++) v = (v << 8) | (uint64_t)bytes[i];
+    return v;
+}
+
+uint8_t *d2note_build_cosig_message(
+    uint64_t timestamp,
+    const uint8_t *canonical_text, size_t canonical_len,
+    size_t *out_len
+) {
+    char prefix[64];
+    int plen = snprintf(prefix, sizeof(prefix), "%s\ntime %" PRIu64 "\n", D2NOTE_COSIG_DOMAIN, timestamp);
+    if (plen < 0 || (size_t)plen >= sizeof(prefix)) return NULL;
+    size_t total = (size_t)plen + canonical_len;
+    uint8_t *buf = (uint8_t *)malloc(total);
+    if (!buf) return NULL;
+    memcpy(buf, prefix, (size_t)plen);
+    memcpy(buf + plen, canonical_text, canonical_len);
+    *out_len = total;
+    return buf;
+}
+
 bool d2note_classify_payload(size_t payload_len, uint8_t *type_out) {
     switch (payload_len) {
         case D2NOTE_LOG_PAYLOAD_SIZE:     *type_out = D2NOTE_TYPE_LOG;     return true;
-        case D2NOTE_ED25519_SIG_SIZE:     *type_out = D2NOTE_TYPE_ED25519; return true;
+        case D2NOTE_ED25519_PAYLOAD_SIZE: *type_out = D2NOTE_TYPE_ED25519; return true;
         case D2NOTE_MLDSA44_PAYLOAD_SIZE: *type_out = D2NOTE_TYPE_MLDSA44; return true;
         default: return false;
     }

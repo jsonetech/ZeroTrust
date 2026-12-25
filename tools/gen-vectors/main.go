@@ -5,6 +5,7 @@ import (
 	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -88,7 +89,22 @@ func makeNote(origin string, treeSize uint64, rootB64 string, sigLines []string,
 	return s
 }
 
+func makeEd25519Cosig(wid string, pub ed25519.PublicKey, priv ed25519.PrivateKey, ts uint64, canonical []byte) (string, []byte) {
+	keyID := d2note.DerivarKeyID(wid, 0x04, pub)
+	tsBytes := make([]byte, 8)
+	binary.BigEndian.PutUint64(tsBytes, ts)
+	msg := d2note.ConstruirMensajeCosignatura(ts, canonical)
+	sig := ed25519.Sign(priv, msg)
+	payload := make([]byte, 0, 76)
+	payload = append(payload, keyID...)
+	payload = append(payload, tsBytes...)
+	payload = append(payload, sig...)
+	return "— " + wid + " " + base64.StdEncoding.EncodeToString(payload), payload
+}
+
 func main() {
+	const vectorTS uint64 = 1735140000
+
 	root := make([]byte, 32)
 	for i := range root {
 		root[i] = byte(0x30 + i)
@@ -99,11 +115,12 @@ func main() {
 	treeSize := uint64(12)
 	leafIndex := uint64(5)
 	canonical := fmt.Sprintf("%s\n%d\n%s\n", origin, treeSize, rootB64)
-	msg := []byte(canonical)
+	canonBytes := []byte(canonical)
+	cosigMsg := d2note.ConstruirMensajeCosignatura(vectorTS, canonBytes)
 
 	logPub, logPriv := deterministicEd25519("log")
-	logKeyID := d2note.DerivarKeyID(origin, 0x01, []byte(origin))
-	logSig := ed25519.Sign(logPriv, msg)
+	logKeyID := d2note.DerivarKeyID(origin, 0x01, logPub)
+	logSig := ed25519.Sign(logPriv, canonBytes)
 	logPayload := append(append([]byte(nil), logKeyID...), logSig...)
 	logLine := "— " + origin + " " + base64.StdEncoding.EncodeToString(logPayload)
 
@@ -112,18 +129,28 @@ func main() {
 	badLogLine := "— " + origin + " " + base64.StdEncoding.EncodeToString(badLogPayload)
 
 	w1Pub, w1Priv := deterministicEd25519("w-ed1")
-	w1Sig := ed25519.Sign(w1Priv, msg)
-	w1Line := "— w-ed1 " + base64.StdEncoding.EncodeToString(w1Sig)
-	w1BadSig := append([]byte(nil), w1Sig...)
-	w1BadSig[len(w1BadSig)-1] ^= 0xFF
-	w1BadLine := "— w-ed1 " + base64.StdEncoding.EncodeToString(w1BadSig)
+	w1Line, w1Payload := makeEd25519Cosig("w-ed1", w1Pub, w1Priv, vectorTS, canonBytes)
+	w1BadPayload := append([]byte(nil), w1Payload...)
+	w1BadPayload[len(w1BadPayload)-1] ^= 0xFF
+	w1BadLine := "— w-ed1 " + base64.StdEncoding.EncodeToString(w1BadPayload)
+	w1BadKidPayload := append([]byte(nil), w1Payload...)
+	w1BadKidPayload[0] ^= 0xFF
+	w1BadKidLine := "— w-ed1 " + base64.StdEncoding.EncodeToString(w1BadKidPayload)
+	w1BadTsPayload := append([]byte(nil), w1Payload...)
+	w1BadTsPayload[11] ^= 0x01
+	w1BadTsLine := "— w-ed1 " + base64.StdEncoding.EncodeToString(w1BadTsPayload)
 
 	w2Pub, w2Priv := deterministicEd25519("w-ed2")
-	w2Sig := ed25519.Sign(w2Priv, msg)
-	w2Line := "— w-ed2 " + base64.StdEncoding.EncodeToString(w2Sig)
-	w2BadSig := append([]byte(nil), w2Sig...)
-	w2BadSig[len(w2BadSig)-1] ^= 0xFF
-	w2BadLine := "— w-ed2 " + base64.StdEncoding.EncodeToString(w2BadSig)
+	w2Line, w2Payload := makeEd25519Cosig("w-ed2", w2Pub, w2Priv, vectorTS, canonBytes)
+	w2BadPayload := append([]byte(nil), w2Payload...)
+	w2BadPayload[len(w2BadPayload)-1] ^= 0xFF
+	w2BadLine := "— w-ed2 " + base64.StdEncoding.EncodeToString(w2BadPayload)
+
+	w3Pub, w3Priv := deterministicEd25519("w-ed3")
+	_, w3Payload := makeEd25519Cosig("w-ed3", w3Pub, w3Priv, vectorTS, canonBytes)
+	w3BadPayload := append([]byte(nil), w3Payload...)
+	w3BadPayload[len(w3BadPayload)-1] ^= 0xFF
+	w3BadLine := "— w-ed3 " + base64.StdEncoding.EncodeToString(w3BadPayload)
 
 	// Real ML-DSA-44 keypair (FIPS 204) via Go 1.27 crypto/mldsa
 	mlPriv, err := mldsa.GenerateKey(mldsa.MLDSA44())
@@ -131,12 +158,14 @@ func main() {
 		panic(err)
 	}
 	mlPub := mlPriv.PublicKey().Bytes()
-	mlSig, err := mlPriv.Sign(nil, msg, nil)
+	mlSig, err := mlPriv.Sign(nil, cosigMsg, nil)
 	if err != nil {
 		panic(err)
 	}
+	mlTsBytes := make([]byte, 8)
+	binary.BigEndian.PutUint64(mlTsBytes, vectorTS)
 	mlKeyID := d2note.DerivarKeyID("w-mldsa", 0x06, mlPub)
-	mlPayload := append(append(append([]byte(nil), mlKeyID...), make([]byte, 8)...), mlSig...)
+	mlPayload := append(append(append([]byte(nil), mlKeyID...), mlTsBytes...), mlSig...)
 	mlLine := "— w-mldsa " + base64.StdEncoding.EncodeToString(mlPayload)
 
 	badMLPayload := append([]byte(nil), mlPayload...)
@@ -172,10 +201,20 @@ func main() {
 		},
 	}
 
+	b2BypassPolicy := &PolicyData{
+		PolicyVersion: 1,
+		Logs:          []LogEntry{},
+		Witnesses: []WitnessData{
+			{Name: "w-ed1", Operator: "org-a", VKey: hex.EncodeToString(w1Pub)},
+			{Name: "w-ed2", Operator: "org-a", VKey: hex.EncodeToString(w2Pub)},
+			{Name: "w-ed3", Operator: "org-b", VKey: hex.EncodeToString(w3Pub)},
+		},
+	}
+
 	customOrigin := "mi-empresa/log-1"
-	customCanon := fmt.Sprintf("%s\n%d\n%s\n", customOrigin, treeSize, rootB64)
-	cw1Line := "— w-ed1 " + base64.StdEncoding.EncodeToString(ed25519.Sign(w1Priv, []byte(customCanon)))
-	cw2Line := "— w-ed2 " + base64.StdEncoding.EncodeToString(ed25519.Sign(w2Priv, []byte(customCanon)))
+	customCanon := []byte(fmt.Sprintf("%s\n%d\n%s\n", customOrigin, treeSize, rootB64))
+	cw1Line, _ := makeEd25519Cosig("w-ed1", w1Pub, w1Priv, vectorTS, customCanon)
+	cw2Line, _ := makeEd25519Cosig("w-ed2", w2Pub, w2Priv, vectorTS, customCanon)
 
 	cases := []TestCase{
 		{
@@ -252,7 +291,7 @@ func main() {
 		{
 			ID:           "T8_bad_prefix_dashdash",
 			Description:  "Signature line with '-- ' instead of em-dash -> format fail",
-			NoteText:     makeNote(origin, treeSize, rootB64, []string{"-- w-ed1 " + base64.StdEncoding.EncodeToString(w1Sig)}, false),
+			NoteText:     makeNote(origin, treeSize, rootB64, []string{"-- w-ed1 " + base64.StdEncoding.EncodeToString(w1Payload)}, false),
 			Policy:       noLogPolicy,
 			KeysProvided: true,
 			ExpectOK:     false,
@@ -338,6 +377,56 @@ func main() {
 			ExpectOK:     true,
 			ExpectStatus: "OK",
 			ExpectExit:   0,
+		},
+		{
+			ID:           "SEC1_b2_bypass_invalid_second_operator_fail",
+			Description:  "w1(org-a,valid) + w2(org-a,valid) + w3(org-b,invalid) must FAIL quorum (only 1 verified operator)",
+			NoteText:     makeNote(origin, treeSize, rootB64, []string{w1Line, w2Line, w3BadLine}, false),
+			Policy:       b2BypassPolicy,
+			KeysProvided: true,
+			ExpectOK:     false,
+			ExpectStatus: "FAIL",
+			ExpectExit:   17,
+		},
+		{
+			ID:           "SEC2_key_id_mismatch_fail",
+			Description:  "Valid Ed25519 signature bytes with tampered key_id prefix -> crypto fail",
+			NoteText:     makeNote(origin, treeSize, rootB64, []string{w1BadKidLine, w2Line}, false),
+			Policy:       noLogPolicy,
+			KeysProvided: true,
+			ExpectOK:     false,
+			ExpectStatus: "FAIL",
+			ExpectExit:   10,
+		},
+		{
+			ID:           "SEC3_tampered_timestamp_fail",
+			Description:  "Valid Ed25519 signature with modified timestamp byte -> quorum fail",
+			NoteText:     makeNote(origin, treeSize, rootB64, []string{w1BadTsLine, w2Line}, false),
+			Policy:       noLogPolicy,
+			KeysProvided: true,
+			ExpectOK:     false,
+			ExpectStatus: "FAIL",
+			ExpectExit:   17,
+		},
+		{
+			ID:           "SEC4_log_sig_does_not_inflate_witness_count",
+			Description:  "Without policy, 1 log sig (0x01) + 1 witness cosig (0x04) must FAIL quorum",
+			NoteText:     makeNote(origin, treeSize, rootB64, []string{logLine, w1Line}, false),
+			Policy:       nil,
+			KeysProvided: false,
+			ExpectOK:     false,
+			ExpectStatus: "FAIL",
+			ExpectExit:   17,
+		},
+		{
+			ID:           "SEC5_raw_64b_ed25519_rejected",
+			Description:  "Legacy 64-byte raw 0x04 payload rejected under canonical 76B D2 wire spec",
+			NoteText:     makeNote(origin, treeSize, rootB64, []string{"— w-ed1 " + base64.StdEncoding.EncodeToString(make([]byte, 64)), w2Line}, false),
+			Policy:       noLogPolicy,
+			KeysProvided: true,
+			ExpectOK:     false,
+			ExpectStatus: "FAIL",
+			ExpectExit:   4,
 		},
 	}
 

@@ -155,6 +155,10 @@ func run(opts cliOptions) VerdictOutput {
 		var err error
 		policy, err = d2note.CargarPolicy(opts.policyFile)
 		if err != nil {
+			var fmtErr *d2note.PolicyFormatError
+			if errors.As(err, &fmtErr) {
+				return failVerdict(ExitFormat, "policy invalid: "+err.Error())
+			}
 			return failVerdict(ExitRead, "policy not readable: "+err.Error())
 		}
 	}
@@ -302,6 +306,7 @@ func classifyError(msg string) int {
 		strings.Contains(msg, "log signature required but no log key"):
 		return ExitPolicy
 	case strings.Contains(msg, "log signature invalid") ||
+		strings.Contains(msg, "key_id mismatch") ||
 		strings.Contains(msg, "root differs"):
 		return ExitCrypto
 	case strings.Contains(msg, "at least 2 witness cosignatures") ||

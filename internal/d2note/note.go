@@ -1,13 +1,22 @@
 package d2note
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
+
+// PolicyFormatError marca errores de formato/esquema/duplicados al cargar policy.json (exit 4).
+type PolicyFormatError struct {
+	Msg string
+}
+
+func (e *PolicyFormatError) Error() string { return e.Msg }
 
 // CheckpointNote representa una nota de checkpoint D2 parseada.
 type CheckpointNote struct {
@@ -20,6 +29,7 @@ type CheckpointNote struct {
 	Cosignatures           []Cosignature
 	IsLegacy               bool
 	OperatorsDistinctCount int
+	VerifiedOperatorsCount int
 }
 
 // LogSignature representa una firma de log (tipo 0x01).
@@ -33,8 +43,8 @@ type LogSignature struct {
 type Cosignature struct {
 	WitnessID string
 	Type      byte   // 0x04 Ed25519, 0x06 ML-DSA-44
-	KeyID     []byte // 4 bytes (para 0x04 y 0x06)
-	Timestamp []byte // 8 bytes big-endian (solo 0x06)
+	KeyID     []byte // 4 bytes (0x01, 0x04 y 0x06)
+	Timestamp []byte // 8 bytes big-endian (0x04 y 0x06)
 	Signature []byte // 64 bytes (0x04) o 2420 bytes (0x06, FIPS 204)
 	Payload   []byte // payload completo decodado
 	Verified  bool   // true cuando la firma 0x04 o 0x06 verifica criptográficamente
@@ -163,9 +173,9 @@ func ParseNotaD2(text string) (*CheckpointNote, error) {
 	if len(treeSizeStr) > 1 && treeSizeStr[0] == '0' {
 		return nil, errors.New("checkpoint.note tree_size has leading zeros")
 	}
-	var treeSize uint64
-	for _, c := range treeSizeStr {
-		treeSize = treeSize*10 + uint64(c-'0')
+	treeSize, err := strconv.ParseUint(treeSizeStr, 10, 64)
+	if err != nil {
+		return nil, errors.New("checkpoint.note tree_size overflows uint64")
 	}
 	note.TreeSize = treeSize
 
@@ -217,6 +227,8 @@ func ProcesarFirmas(note *CheckpointNote, lines []string, policy *Policy) error 
 
 	seenWitnesses := make(map[string]bool)
 	seenOperators := make(map[string]bool)
+	verifiedOperators := make(map[string]bool)
+	seenLogSig := false
 
 	for i := 1; i < len(lines); i++ {
 		line := lines[i]
@@ -252,20 +264,25 @@ func ProcesarFirmas(note *CheckpointNote, lines []string, policy *Policy) error 
 		}
 
 		switch typ {
-		case 0x01: // Log signature
+		case 0x01: // Log signature (key_id[4] || sig[64]); NEVER counted as a witness cosignature.
 			if wid != note.Origin {
 				return errors.New("log signature witness_id does not match origin")
 			}
-			if seenWitnesses[wid] {
+			if seenLogSig {
 				continue
 			}
-			seenWitnesses[wid] = true
+			seenLogSig = true
 
-			// B1: verificar la firma del log con la clave declarada en política.
+			keyID := payload[0:4]
+			// B1: verificar key_id (sobre pubkey[32]) y la firma del log cuando hay política.
 			if policy != nil {
 				logVkey := policy.LogVkeyForOrigin(note.Origin)
 				if logVkey == nil {
 					return errors.New("log signature required but no log key declared in policy for origin " + note.Origin)
+				}
+				expectedKeyID := DerivarKeyID(wid, 0x01, logVkey.PublicKey)
+				if !ValidarKeyID(keyID, expectedKeyID) {
+					return errors.New("log signature key_id mismatch for origin " + note.Origin)
 				}
 				if _, verr := VerificarEd25519(wid, payload[4:68], note.CanonicalText, logVkey.PublicKey); verr != nil {
 					return verr
@@ -276,77 +293,99 @@ func ProcesarFirmas(note *CheckpointNote, lines []string, policy *Policy) error 
 				note.LogSignatureVerified = true
 			}
 
-			keyID := DerivarKeyID(wid, 0x01, []byte(note.Origin)) // key_id del log sobre el origen (nombre)
 			note.LogSignature = &LogSignature{
 				WitnessID: wid,
 				KeyID:     keyID,
 				Signature: payload[4:68],
 			}
-			note.Cosignatures = append(note.Cosignatures, Cosignature{
-				WitnessID: wid,
-				Type:      0x01,
-				KeyID:     keyID,
-				Signature: payload[4:68],
-				Payload:   payload,
-			})
 
-		case 0x04: // Ed25519 cosignature
+		case 0x04: // Ed25519 cosignature (key_id[4] || timestamp_be[8] || sig[64])
 			if seenWitnesses[wid] {
 				continue
 			}
 			seenWitnesses[wid] = true
+			op := wid
 			if policy != nil {
-				op := policy.OperatorForWitness(wid)
-				if op != "" {
-					seenOperators[op] = true
+				if declared := policy.OperatorForWitness(wid); declared != "" {
+					op = declared
 				}
 			}
+			seenOperators[op] = true
+
+			keyID := payload[0:4]
+			tsBytes := payload[4:12]
+			ts := binary.BigEndian.Uint64(tsBytes)
+			sig := payload[12:76]
+			msg := ConstruirMensajeCosignatura(ts, note.CanonicalText)
 
 			var verified bool
 			if pubKey, ok := witnessKeys[wid]; ok {
-				v, verr := VerificarEd25519(wid, payload, note.CanonicalText, pubKey)
+				expectedKeyID := DerivarKeyID(wid, 0x04, pubKey)
+				if !ValidarKeyID(keyID, expectedKeyID) {
+					return errors.New("cosignature key_id mismatch for " + wid)
+				}
+				v, verr := VerificarEd25519(wid, sig, msg, pubKey)
 				if verr != nil {
 					return verr
 				}
 				verified = v
 			}
+			// B2 FIX: only add operator to verifiedOperators AFTER cryptographic verification passes.
+			if verified {
+				verifiedOperators[op] = true
+			}
 
 			note.Cosignatures = append(note.Cosignatures, Cosignature{
 				WitnessID: wid,
 				Type:      0x04,
-				KeyID:     nil,
-				Signature: payload[0:64],
+				KeyID:     keyID,
+				Timestamp: tsBytes,
+				Signature: sig,
 				Payload:   payload,
 				Verified:  verified,
 			})
 
-		case 0x06: // ML-DSA-44 cosignature (FIPS 204)
+		case 0x06: // ML-DSA-44 cosignature (FIPS 204: key_id[4] || timestamp_be[8] || sig[2420])
 			if seenWitnesses[wid] {
 				continue
 			}
 			seenWitnesses[wid] = true
+			op := wid
 			if policy != nil {
-				op := policy.OperatorForWitness(wid)
-				if op != "" {
-					seenOperators[op] = true
+				if declared := policy.OperatorForWitness(wid); declared != "" {
+					op = declared
 				}
 			}
+			seenOperators[op] = true
+
+			keyID := payload[0:4]
+			tsBytes := payload[4:12]
+			ts := binary.BigEndian.Uint64(tsBytes)
 			sig := payload[12 : 12+MLDSA44SignatureSize]
+			msg := ConstruirMensajeCosignatura(ts, note.CanonicalText)
+
 			verified := false
-			if policy != nil {
-				if pubKey := policy.WitnessPublicKey(wid); pubKey != nil {
-					ok, verr := VerificarMLDSA44(wid, sig, note.CanonicalText, pubKey)
-					if verr != nil {
-						return verr
-					}
-					verified = ok
+			if pubKey, ok := witnessKeys[wid]; ok {
+				expectedKeyID := DerivarKeyID(wid, 0x06, pubKey)
+				if !ValidarKeyID(keyID, expectedKeyID) {
+					return errors.New("cosignature key_id mismatch for " + wid)
 				}
+				okSig, verr := VerificarMLDSA44(wid, sig, msg, pubKey)
+				if verr != nil {
+					return verr
+				}
+				verified = okSig
 			}
+			// B2 FIX: only add operator to verifiedOperators AFTER cryptographic verification passes.
+			if verified {
+				verifiedOperators[op] = true
+			}
+
 			note.Cosignatures = append(note.Cosignatures, Cosignature{
 				WitnessID: wid,
 				Type:      0x06,
-				KeyID:     payload[0:4],
-				Timestamp: payload[4:12],
+				KeyID:     keyID,
+				Timestamp: tsBytes,
 				Signature: sig,
 				Payload:   payload,
 				Verified:  verified,
@@ -354,12 +393,9 @@ func ProcesarFirmas(note *CheckpointNote, lines []string, policy *Policy) error 
 		}
 	}
 
-	// B2: quorum por operadores distintos, no por witness_ids.
-	if policy != nil && len(seenOperators) > 0 {
-		note.OperatorsDistinctCount = len(seenOperators)
-	} else {
-		note.OperatorsDistinctCount = len(seenWitnesses)
-	}
+	// B2: quorum strictly by distinct operators from witness cosignatures (never 0x01).
+	note.OperatorsDistinctCount = len(seenOperators)
+	note.VerifiedOperatorsCount = len(verifiedOperators)
 
 	return nil
 }
@@ -370,33 +406,23 @@ func VerificarEd25519Result(witnessID string, signature []byte, message []byte, 
 	return v
 }
 
-// CosignaturasDistintas devuelve el número de operadores distintos entre las cosignaturas (B2).
+// CosignaturasDistintas devuelve el número de operadores distintos entre las cosignaturas 0x04/0x06 (B2).
 func (n *CheckpointNote) CosignaturasDistintas() int {
-	if n.OperatorsDistinctCount > 0 {
+	if n.OperatorsDistinctCount > 0 || len(n.Cosignatures) == 0 {
 		return n.OperatorsDistinctCount
 	}
 	seen := make(map[string]bool)
-	count := 0
 	for _, c := range n.Cosignatures {
-		if !seen[c.WitnessID] {
+		if c.Type == 0x04 || c.Type == 0x06 {
 			seen[c.WitnessID] = true
-			count++
 		}
 	}
-	return count
+	return len(seen)
 }
 
-// CosignaturasVerificadas devuelve el número de cosignaturas verificadas (0x04 Ed25519 o 0x06 ML-DSA-44) con witnesses distintos (B2).
+// CosignaturasVerificadas devuelve el número de operadores distintos con cosignaturas verificadas (B2).
 func (n *CheckpointNote) CosignaturasVerificadas() int {
-	seen := make(map[string]bool)
-	count := 0
-	for _, c := range n.Cosignatures {
-		if (c.Type == 0x04 || c.Type == 0x06) && c.Verified && !seen[c.WitnessID] {
-			seen[c.WitnessID] = true
-			count++
-		}
-	}
-	return count
+	return n.VerifiedOperatorsCount
 }
 
 // LeerClavesWitness lee todos los archivos .hex del directorio de claves de testigo.
@@ -456,17 +482,32 @@ func CargarPolicy(path string) (*Policy, error) {
 	}
 	var pj policyJSON
 	if err := json.Unmarshal(data, &pj); err != nil {
-		return nil, err
+		return nil, &PolicyFormatError{Msg: "invalid policy JSON: " + err.Error()}
 	}
 	p := &Policy{}
+	seenLogs := make(map[string]bool)
 	for _, lg := range pj.Logs {
+		if lg.Origin == "" {
+			return nil, &PolicyFormatError{Msg: "log origin must not be empty"}
+		}
+		if seenLogs[lg.Origin] {
+			return nil, &PolicyFormatError{Msg: "duplicate log origin in policy: " + lg.Origin}
+		}
+		seenLogs[lg.Origin] = true
 		pk, err := ClavePublicaDesdeHexOBase64(lg.PublicKey)
 		if err != nil {
-			return nil, errors.New("log public_key for " + lg.Origin + ": " + err.Error())
+			return nil, &PolicyFormatError{Msg: "log public_key for " + lg.Origin + ": " + err.Error()}
+		}
+		if EsClaveCero(pk) {
+			return nil, &PolicyFormatError{Msg: "log public_key for " + lg.Origin + " must not be all zeros"}
 		}
 		keyID, err := hex.DecodeString(lg.KeyID)
 		if err != nil || len(keyID) != 4 {
-			return nil, errors.New("log key_id for " + lg.Origin + " must be 4 hex bytes")
+			return nil, &PolicyFormatError{Msg: "log key_id for " + lg.Origin + " must be 4 hex bytes"}
+		}
+		expectedKeyID := DerivarKeyID(lg.Origin, 0x01, pk)
+		if !ValidarKeyID(keyID, expectedKeyID) {
+			return nil, &PolicyFormatError{Msg: "log key_id for " + lg.Origin + " does not match public_key"}
 		}
 		p.LogVkeys = append(p.LogVkeys, LogVkey{
 			Origin:    lg.Origin,
@@ -474,11 +515,28 @@ func CargarPolicy(path string) (*Policy, error) {
 			PublicKey: pk,
 		})
 	}
+	seenWitnessNames := make(map[string]bool)
+	seenWitnessKeys := make(map[string]bool)
 	for _, w := range pj.Witnesses {
+		if w.Name == "" {
+			return nil, &PolicyFormatError{Msg: "witness name must not be empty"}
+		}
+		if seenWitnessNames[w.Name] {
+			return nil, &PolicyFormatError{Msg: "duplicate witness name in policy: " + w.Name}
+		}
+		seenWitnessNames[w.Name] = true
 		pk, err := ClavePublicaWitnessDesdeHexOBase64(w.VKey)
 		if err != nil {
-			return nil, errors.New("witness vkey for " + w.Name + ": " + err.Error())
+			return nil, &PolicyFormatError{Msg: "witness vkey for " + w.Name + ": " + err.Error()}
 		}
+		if EsClaveCero(pk) {
+			return nil, &PolicyFormatError{Msg: "witness vkey for " + w.Name + " must not be all zeros"}
+		}
+		pkHex := hex.EncodeToString(pk)
+		if seenWitnessKeys[pkHex] {
+			return nil, &PolicyFormatError{Msg: "duplicate witness public key in policy for " + w.Name}
+		}
+		seenWitnessKeys[pkHex] = true
 		p.Witnesses = append(p.Witnesses, WitnessPolicy{
 			Name:      w.Name,
 			Operator:  w.Operator,

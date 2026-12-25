@@ -36,28 +36,56 @@ public final class Policy {
         }
         let p = Policy()
         if let logs = obj["logs"] as? [[String: Any]] {
+            var seenLogs = Set<String>()
             for lg in logs {
                 guard let origin = lg["origin"] as? String,
                       let keyIdStr = lg["key_id"] as? String,
-                      let pubStr = lg["public_key"] as? String else {
+                      let pubStr = lg["public_key"] as? String,
+                      !origin.isEmpty else {
                     throw D2NoteError.message("invalid log entry in policy")
                 }
+                if seenLogs.contains(origin) {
+                    throw D2NoteError.message("duplicate log origin: \(origin)")
+                }
+                seenLogs.insert(origin)
                 let pk = try D2NoteCrypto.decodePublicKey32(pubStr)
+                guard !D2NoteCrypto.isZeroKey(pk) else {
+                    throw D2NoteError.message("log public_key for \(origin) must not be all zeros")
+                }
                 let keyId = try D2NoteCrypto.decodeHex(keyIdStr)
                 guard keyId.count == 4 else {
                     throw D2NoteError.message("log key_id for \(origin) must be 4 hex bytes")
+                }
+                let expectedKid = D2NoteCrypto.deriveKeyId(name: origin, typ: D2NoteCrypto.payloadTypeLog, publicKey: pk)
+                guard D2NoteCrypto.keyIdEqual(keyId, expectedKid) else {
+                    throw D2NoteError.message("log key_id for \(origin) does not match public_key")
                 }
                 p.logVkeys.append(LogVkey(origin: origin, keyId: keyId, publicKey: pk))
             }
         }
         if let wits = obj["witnesses"] as? [[String: Any]] {
+            var seenNames = Set<String>()
+            var seenKeys = Set<String>()
             for w in wits {
                 guard let name = w["name"] as? String,
                       let op = w["operator"] as? String,
-                      let vkey = w["vkey"] as? String else {
+                      let vkey = w["vkey"] as? String,
+                      !name.isEmpty else {
                     throw D2NoteError.message("invalid witness entry in policy")
                 }
+                if seenNames.contains(name) {
+                    throw D2NoteError.message("duplicate witness name: \(name)")
+                }
+                seenNames.insert(name)
                 let pk = try D2NoteCrypto.decodeWitnessPublicKey(vkey)
+                guard !D2NoteCrypto.isZeroKey(pk) else {
+                    throw D2NoteError.message("witness vkey for \(name) must not be all zeros")
+                }
+                let pkHex = D2NoteCrypto.bytesToHex(pk)
+                if seenKeys.contains(pkHex) {
+                    throw D2NoteError.message("duplicate witness public key for \(name)")
+                }
+                seenKeys.insert(pkHex)
                 p.witnesses.append(WitnessPolicy(name: name, operatorId: op, publicKey: pk))
             }
         }
