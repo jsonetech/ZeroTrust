@@ -2,6 +2,7 @@ package d2note
 
 import (
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"encoding/base64"
 	"encoding/hex"
 	"os"
@@ -49,7 +50,7 @@ func registrarTestigo(t *testing.T, wid string, typ byte, mensaje []byte, wkDir 
 		sig := ed25519.Sign(priv, mensaje)
 		payload = sig
 	case 0x06:
-		sig := make([]byte, 102)
+		sig := make([]byte, MLDSA44SignatureSize)
 		payload = append(append(keyID, make([]byte, 8)...), sig...)
 	case 0x01:
 		sig := make([]byte, 64)
@@ -536,9 +537,9 @@ func TestTipoDePayload(t *testing.T) {
 	if err != nil || typ != 0x04 {
 		t.Fatalf("64 bytes debe ser 0x04, obtuvo %v %v", typ, err)
 	}
-	typ, err = TipoDePayload(make([]byte, 114))
+	typ, err = TipoDePayload(make([]byte, MLDSA44PayloadSize))
 	if err != nil || typ != 0x06 {
-		t.Fatalf("114 bytes debe ser 0x06, obtuvo %v %v", typ, err)
+		t.Fatalf("%d bytes debe ser 0x06, obtuvo %v %v", MLDSA44PayloadSize, typ, err)
 	}
 	if _, err := TipoDePayload(make([]byte, 100)); err == nil {
 		t.Fatal("100 bytes debe fallar")
@@ -822,5 +823,88 @@ func TestSecurity_FailOpenConClaves(t *testing.T) {
 	}
 	if exitCode != 1 {
 		t.Fatalf("esperado exit 1, obtuvo %d", exitCode)
+	}
+}
+
+func TestMLDSA44_RealKeySignAndVerifyQuorum(t *testing.T) {
+	root := make([]byte, 32)
+	for i := range root {
+		root[i] = byte(0x30 + i)
+	}
+	rootB64 := base64.StdEncoding.EncodeToString(root)
+	origin := "nexus-zt.log/" + hex.EncodeToString(root)
+	mensaje := []byte(origin + "\n12\n" + rootB64 + "\n")
+
+	// Generate real ML-DSA-44 keypair (FIPS 204) using Go 1.27 crypto/mldsa.
+	skML, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	if err != nil {
+		t.Fatalf("mldsa.GenerateKey: %v", err)
+	}
+	pubML := skML.PublicKey().Bytes()
+	if len(pubML) != MLDSA44PublicKeySize {
+		t.Fatalf("expected ML-DSA-44 public key %d bytes, got %d", MLDSA44PublicKeySize, len(pubML))
+	}
+	sigML, err := skML.Sign(nil, mensaje, nil)
+	if err != nil {
+		t.Fatalf("mldsa.Sign: %v", err)
+	}
+	if len(sigML) != MLDSA44SignatureSize {
+		t.Fatalf("expected ML-DSA-44 signature %d bytes, got %d", MLDSA44SignatureSize, len(sigML))
+	}
+
+	keyIDML := DerivarKeyID("w-mldsa", 0x06, pubML)
+	payloadML := append(append(append([]byte(nil), keyIDML...), make([]byte, 8)...), sigML...)
+	payloadMLB64 := base64.StdEncoding.EncodeToString(payloadML)
+
+	wkDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wkDir, "w-mldsa.hex"), []byte(hex.EncodeToString(pubML)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	_, _, sigEd := registrarTestigo(t, "w-ed", 0x04, mensaje, wkDir)
+
+	noteText := construirNotaD2(origin, 12, rootB64, []string{"w-mldsa " + payloadMLB64, "w-ed " + sigEd})
+	note, err := ParseNotaD2(noteText)
+	if err != nil {
+		t.Fatalf("ParseNotaD2: %v", err)
+	}
+
+	witnessKeys, err := LeerClavesWitness(wkDir)
+	if err != nil {
+		t.Fatalf("LeerClavesWitness: %v", err)
+	}
+	policy := policyFromKeys(witnessKeys)
+
+	if err := ProcesarFirmas(note, lineasFirma(noteText), policy); err != nil {
+		t.Fatalf("ProcesarFirmas: %v", err)
+	}
+	if note.CosignaturasVerificadas() != 2 {
+		t.Fatalf("esperado 2 verificadas (1 ML-DSA-44 + 1 Ed25519), obtuvo %d", note.CosignaturasVerificadas())
+	}
+
+	veredicto, exitCode, err := VerificarQuorum(note, policy, false, true)
+	if err != nil {
+		t.Fatalf("VerificarQuorum error: %v", err)
+	}
+	if exitCode != 0 || !strings.HasPrefix(veredicto, "OK:") {
+		t.Fatalf("esperado OK exit 0, obtuvo %d: %s", exitCode, veredicto)
+	}
+
+	// Tampered ML-DSA-44 signature must fail verification and drop verified count to 1.
+	badPayload := append([]byte(nil), payloadML...)
+	badPayload[len(badPayload)-1] ^= 0xFF
+	badNoteText := construirNotaD2(origin, 12, rootB64, []string{"w-mldsa " + base64.StdEncoding.EncodeToString(badPayload), "w-ed " + sigEd})
+	badNote, err := ParseNotaD2(badNoteText)
+	if err != nil {
+		t.Fatalf("ParseNotaD2 bad: %v", err)
+	}
+	if err := ProcesarFirmas(badNote, lineasFirma(badNoteText), policy); err != nil {
+		t.Fatalf("ProcesarFirmas bad: %v", err)
+	}
+	if badNote.CosignaturasVerificadas() != 1 {
+		t.Fatalf("esperado 1 verificada con firma ML-DSA-44 alterada, obtuvo %d", badNote.CosignaturasVerificadas())
+	}
+	_, badExit, badErr := VerificarQuorum(badNote, policy, false, true)
+	if badErr == nil || badExit != 1 {
+		t.Fatalf("esperado fallo exit 1 con firma ML-DSA-44 alterada, obtuvo %d %v", badExit, badErr)
 	}
 }

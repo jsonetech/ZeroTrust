@@ -35,9 +35,9 @@ type Cosignature struct {
 	Type      byte   // 0x04 Ed25519, 0x06 ML-DSA-44
 	KeyID     []byte // 4 bytes (para 0x04 y 0x06)
 	Timestamp []byte // 8 bytes big-endian (solo 0x06)
-	Signature []byte // 64 bytes (0x04) o 102 bytes (0x06)
+	Signature []byte // 64 bytes (0x04) o 2420 bytes (0x06, FIPS 204)
 	Payload   []byte // payload completo decodado
-	Verified  bool   // solo para 0x04
+	Verified  bool   // true cuando la firma 0x04 o 0x06 verifica criptográficamente
 }
 
 // LogVkey representa la clave de checkpoint de un log, declarada en política.
@@ -320,7 +320,7 @@ func ProcesarFirmas(note *CheckpointNote, lines []string, policy *Policy) error 
 				Verified:  verified,
 			})
 
-		case 0x06: // ML-DSA-44 cosignature
+		case 0x06: // ML-DSA-44 cosignature (FIPS 204)
 			if seenWitnesses[wid] {
 				continue
 			}
@@ -330,33 +330,26 @@ func ProcesarFirmas(note *CheckpointNote, lines []string, policy *Policy) error 
 				if op != "" {
 					seenOperators[op] = true
 				}
-				// Verificar ML-DSA-44 matemáticamente (FIPS 204).
-				if pubKey := policy.WitnessPublicKey(wid); pubKey != nil {
-					if ok, verr := VerificarMLDSA44(wid, payload[12:114], note.CanonicalText, pubKey); verr != nil {
-						return verr
-					} else if ok {
-						// Mark as verified for quorum counting.
-						// We need to update the Cosignature after appending.
-					}
-				}
 			}
-			sig := payload[12:114]
+			sig := payload[12 : 12+MLDSA44SignatureSize]
 			verified := false
 			if policy != nil {
 				if pubKey := policy.WitnessPublicKey(wid); pubKey != nil {
-					if ok, _ := VerificarMLDSA44(wid, sig, note.CanonicalText, pubKey); ok {
-						verified = true
+					ok, verr := VerificarMLDSA44(wid, sig, note.CanonicalText, pubKey)
+					if verr != nil {
+						return verr
 					}
+					verified = ok
 				}
 			}
 			note.Cosignatures = append(note.Cosignatures, Cosignature{
-				WitnessID:  wid,
-				Type:       0x06,
-				KeyID:      payload[0:4],
-				Timestamp:  payload[4:12],
-				Signature:  sig,
-				Payload:    payload,
-				Verified:   verified,
+				WitnessID: wid,
+				Type:      0x06,
+				KeyID:     payload[0:4],
+				Timestamp: payload[4:12],
+				Signature: sig,
+				Payload:   payload,
+				Verified:  verified,
 			})
 		}
 	}
@@ -393,12 +386,12 @@ func (n *CheckpointNote) CosignaturasDistintas() int {
 	return count
 }
 
-// CosignaturasVerificadas devuelve el número de cosignaturas Ed25519 verificadas con operadores distintos (B2).
+// CosignaturasVerificadas devuelve el número de cosignaturas verificadas (0x04 Ed25519 o 0x06 ML-DSA-44) con witnesses distintos (B2).
 func (n *CheckpointNote) CosignaturasVerificadas() int {
 	seen := make(map[string]bool)
 	count := 0
 	for _, c := range n.Cosignatures {
-		if c.Type == 0x04 && c.Verified && !seen[c.WitnessID] {
+		if (c.Type == 0x04 || c.Type == 0x06) && c.Verified && !seen[c.WitnessID] {
 			seen[c.WitnessID] = true
 			count++
 		}
@@ -430,7 +423,7 @@ func LeerClavesWitness(dir string) (map[string][]byte, error) {
 		hexStr = strings.ReplaceAll(hexStr, "\r", "")
 		hexStr = strings.ReplaceAll(hexStr, "\n", "")
 		hexStr = strings.TrimSpace(hexStr)
-		keyBytes, err := ClavePublicaDesdeHex(hexStr)
+		keyBytes, err := ClavePublicaWitnessDesdeHexOBase64(hexStr)
 		if err != nil {
 			continue // archivo inválido: ignorar
 		}
@@ -482,7 +475,7 @@ func CargarPolicy(path string) (*Policy, error) {
 		})
 	}
 	for _, w := range pj.Witnesses {
-		pk, err := ClavePublicaDesdeHexOBase64(w.VKey)
+		pk, err := ClavePublicaWitnessDesdeHexOBase64(w.VKey)
 		if err != nil {
 			return nil, errors.New("witness vkey for " + w.Name + ": " + err.Error())
 		}
