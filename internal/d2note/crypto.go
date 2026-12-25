@@ -53,6 +53,20 @@ func ClavePublicaDesdeHex(hexStr string) ([]byte, error) {
 	return b, nil
 }
 
+// ClavePublicaDesdeHexOBase64 decodifica una clave pública de 32 bytes desde
+// hex (64 caracteres) o base64 C2SP (44 caracteres, 32 bytes decodados).
+func ClavePublicaDesdeHexOBase64(val string) ([]byte, error) {
+	// Intenta hex primero.
+	if b, err := hex.DecodeString(val); err == nil && len(b) == 32 {
+		return b, nil
+	}
+	// Intenta base64 C2SP.
+	if b, err := base64.StdEncoding.DecodeString(val); err == nil && len(b) == 32 {
+		return b, nil
+	}
+	return nil, errors.New("clave pública no es hex de 32 bytes ni base64 C2SP de 32 bytes")
+}
+
 // TipoDePayload clasifica un payload decodado por longitud.
 // Devuelve el byte de tipo (0x01, 0x04, 0x06) o un error si la longitud no es válida.
 func TipoDePayload(payload []byte) (byte, error) {
