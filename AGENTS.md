@@ -1,48 +1,35 @@
-# ZeroTrust — cliente verificador D2/C2SP
+# ZeroTrust — Verificadores Offline D2/C2SP
 
-Módulo Go independiente de NexusZT que verifica offline notas de checkpoint D2/C2SP. Solo stdlib de Go, sin dependencias externas.
+Repositorio independiente de NexusZT que implementa verificadores offline de notas de checkpoint D2/C2SP en **Go, TypeScript, Python, C#, Java, C y Swift**, con soporte real de **Ed25519** y **ML-DSA-44 (FIPS 204)**.
 
-## Comandos (raíz del repo)
+## Comandos principales
 
-- `go build ./...` — compila todo
-- `go vet ./...` — análisis estático
-- `go test ./...` — todos los tests (paquete `internal/d2note`, `testing` estándar + `t.TempDir` para bundles)
-- `go run ./cmd/verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>]` — verifica un bundle
+- **Go (Windows):** `go vet ./... && go test -v ./...`
+- **TypeScript (Windows, Node 26.15.1):** `cd typescript && npm run build && npm test`
+- **Python (Windows, Python 3.15):** `cd python && python -m pytest -v`
+- **C# (Windows, .NET 11):** `cd csharp && dotnet test D2Note.Verify.Tests.csproj`
+- **Java (Kali WSL2, OpenJDK 21):** `cd java && mvn test -B`
+- **C (Kali WSL2, CMake + Ninja + liboqs 0.12.0):** `cmake -S c -B /tmp/d2note-c-build -GNinja && cmake --build /tmp/d2note-c-build && ctest --test-dir /tmp/d2note-c-build --output-on-failure`
+- **Swift (Kali WSL2, Swift 6.4.4 + liboqs 0.12.0):** `cd swift && PKG_CONFIG_PATH=/usr/local/lib/pkgconfig /opt/swift-6.4.4/usr/bin/swift test --scratch-path /tmp/d2note-swift-build-644`
+- **Cross-check e2e:** `python tools/verify-all-clients.py windows` y en WSL2 `python3 tools/verify-all-clients.py wsl`
 
-## CLI
+## Contrato CLI unificado
 
-`verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>]`
+`verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>] [--json]`  
+`verify-d2 --note <file> [--witness-keys <dir>] [--policy <file>] [--json]`
 
-Lee del bundle:
-- `checkpoint.json` — campos `root` (64 hex minúsculas), `tree_size`, `leaf_index`
-- `root.bin` — exactamente 32 bytes
-- `checkpoint.note` — cuerpo canónico + líneas de firma (prefijo em-dash U+2014)
+Códigos de salida:
+- `0` = `OK` o `WARNING` (sin claves provistas)
+- `2` = error de argumentos CLI
+- `3` = error de lectura de archivo/directorio
+- `4` = error de formato (`checkpoint.note`, `checkpoint.json`, `root.bin`, base64 no canónico)
+- `10` = error criptográfico o de integridad (`log signature invalid`, `root differs`)
+- `17` = quórum insuficiente, mismo operador, fail-open con claves provistas, o legacy `nexus-zt.tlog/v1/`
+- `18` = política incumplida (`LogVkey` declarado pero falta firma de log)
 
-`[witness-keys-dir]` lee solo archivos `.hex` (nombre de archivo = witness_id, contenido = clave pública hex de 64 chars). Los no-`.hex` o inválidos se ignoran.
+## Convenciones técnicas
 
-`--policy <file>` carga anclas de confianza JSON: `logs` (origin, `key_id` 4 bytes hex, `public_key` hex/base64) y `witnesses` (name, operator, `vkey` hex/base64). Ver `internal/d2note/note.go`, type `policyJSON`.
-
-Salida de error en stderr con prefijo `FAIL:`. Códigos de salida:
-- `0` = OK
-- `1` = fallo
-- `2` = legacy (origen `nexus-zt.tlog/v1/`)
-
-## Estructura
-
-- `cmd/verify-d2/main.go` — punto de entrada CLI (package `main`)
-- `internal/d2note/` — librería (package `d2note`)
-  - `note.go` — parseo de nota D2, cuerpo canónico, firmas, CRLF→LF, `CargarPolicy`
-  - `crypto.go` — `DerivarKeyID`, `DecodificarPayload`, `VerificarEd25519`, `TipoDePayload`, `EmDash`, `ValidarWitnessID`, `ClavePublicaDesdeHex`
-  - `verify.go` — quórum 2-of-3 (`VerificarQuorum`), `VerificarRootContraJSON`, `LeafIndexValido`
-  - `note_test.go` — tests con `testing` estándar y `t.TempDir()` para bundles
-
-## Convenciones
-
-- Módulo: `github.com/jsonetech/ZeroTrust/cliente-verificador-go-d2-c2sp`, Go 1.27.
-- Sin dependencias externas: solo stdlib de Go.
-- CRLF→LF se normaliza en `checkpoint.note` y en archivos de claves `.hex`.
-- Quórum: al menos 2 cosignaturas verificadas con testigos/operadores distintos (2-of-3).
-- `.atl/` es infraestructura de OpenCode (skill registry), no parte del proyecto.
-- Especificación: `docs/especificacion-cliente-verificador-go-d2-c2sp.md`.
-- Tareas ODD: `odd/tasks/cliente-verificador-go-d2-c2sp.md`.
-- No hay CI ni pre-commit configurados. README.md tiene instrucciones de uso.
+- **Payloads D2:** `68 B` (`0x01` firma de log), `64 B` (`0x04` Ed25519), `2432 B` (`0x06` ML-DSA-44: `key_id[4] || timestamp[8] || signature[2420]`, clave pública `1312 B`).
+- **Mensaje firmado:** `<origin>\n<tree_size>\n<root_b64>\n` (normalizando CRLF→LF).
+- **Vectores compartidos:** generados con `go run ./tools/gen-vectors` en `testdata/vectors/manifest.json`.
+- **`.atl/`** es infraestructura de OpenCode, no parte del proyecto.
