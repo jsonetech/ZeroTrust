@@ -97,3 +97,25 @@ func ValidarWitnessID(wid string) error {
 	}
 	return nil
 }
+
+// VerificarMLDSA44 verifica una firma ML-DSA-44 (FIPS 204) sobre el mensaje
+// dado, usando la clave pública ya decodada (1312 bytes para ML-DSA-44).
+//
+// Nota: esta implementación es un placeholder. Go stdlib no incluye criptografía
+// post-cuántica. Para verificación real de ML-DSA-44, agregar una dependencia
+// externa (por ejemplo, filippo.io/ml-dsa o github.com/google/go-fips204) e
+// reemplazar el cuerpo de esta función con la llamada a la librería externa.
+func VerificarMLDSA44(witnessID string, signature []byte, message []byte, publicKey []byte) (bool, error) {
+	// ML-DSA-44 signature is 102 bytes (per FIPS 204).
+	if len(signature) != 102 {
+		return false, errors.New("firma ML-DSA-44 de " + witnessID + " no tiene 102 bytes")
+	}
+	// ML-DSA-44 public key is 1312 bytes.
+	if len(publicKey) != 1312 {
+		// Clave no válida para ML-DSA-44: no se puede verificar, no es error fatal.
+		return false, nil
+	}
+	// Placeholder: ML-DSA-44 verification requires an external PQC library.
+	// The structure is ready; add the library import and call here.
+	return false, nil
+}

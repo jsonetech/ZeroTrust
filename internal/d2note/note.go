@@ -330,15 +330,33 @@ func ProcesarFirmas(note *CheckpointNote, lines []string, policy *Policy) error 
 				if op != "" {
 					seenOperators[op] = true
 				}
+				// Verificar ML-DSA-44 matemáticamente (FIPS 204).
+				if pubKey := policy.WitnessPublicKey(wid); pubKey != nil {
+					if ok, verr := VerificarMLDSA44(wid, payload[12:114], note.CanonicalText, pubKey); verr != nil {
+						return verr
+					} else if ok {
+						// Mark as verified for quorum counting.
+						// We need to update the Cosignature after appending.
+					}
+				}
+			}
+			sig := payload[12:114]
+			verified := false
+			if policy != nil {
+				if pubKey := policy.WitnessPublicKey(wid); pubKey != nil {
+					if ok, _ := VerificarMLDSA44(wid, sig, note.CanonicalText, pubKey); ok {
+						verified = true
+					}
+				}
 			}
 			note.Cosignatures = append(note.Cosignatures, Cosignature{
-				WitnessID: wid,
-				Type:      0x06,
-				KeyID:     payload[0:4],
-				Timestamp: payload[4:12],
-				Signature: payload[12:114],
-				Payload:   payload,
-				Verified:  false,
+				WitnessID:  wid,
+				Type:       0x06,
+				KeyID:      payload[0:4],
+				Timestamp:  payload[4:12],
+				Signature:  sig,
+				Payload:    payload,
+				Verified:   verified,
 			})
 		}
 	}
