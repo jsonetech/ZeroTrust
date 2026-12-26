@@ -253,3 +253,8 @@ wsl -d kali-linux -- python3 /mnt/c/Users/sonet/Documents/GitHub/ZeroTrust/tools
   cd swift
   PKG_CONFIG_PATH=/usr/local/lib/pkgconfig /opt/swift-6.4.4/usr/bin/swift test --scratch-path /tmp/d2note-swift-build-644
   ```
+
+## License
+
+Licensed under the **Apache License, Version 2.0** (`LICENSE`), copyright `jsonetech`.
+See [`NOTICE`](NOTICE) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for attribution and third-party dependency details.
