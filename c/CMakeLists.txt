@@ -12,6 +12,7 @@ pkg_check_modules(OQS REQUIRED liboqs)
 add_library(d2note STATIC
     src/bundle.c
     src/crypto.c
+    src/evidence_pack.c
     src/json_mini.c
     src/parser.c
     src/policy.c
@@ -26,6 +27,10 @@ target_compile_options(d2note PRIVATE -Wall -Wextra -Werror)
 add_executable(verify-d2 src/main.c)
 target_link_libraries(verify-d2 PRIVATE d2note)
 target_compile_options(verify-d2 PRIVATE -Wall -Wextra -Werror)
+
+add_executable(verify-evidence-pack src/verify_evidence_pack.c)
+target_link_libraries(verify-evidence-pack PRIVATE d2note)
+target_compile_options(verify-evidence-pack PRIVATE -Wall -Wextra -Werror)
 
 enable_testing()
 add_executable(test_d2note tests/test_d2note.c)

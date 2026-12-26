@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Offline validator for NexusZT Auditor Evidence Pack manifests (schemaVersion "1.0").
+ */
+
+export const VALID_RISK_TIERS = new Set([
+  "prohibited",
+  "high_risk_annex_i",
+  "high_risk_annex_iii",
+  "limited_art50",
+  "minimal",
+]);
+
+export const VALID_ROLES = new Set([
+  "provider",
+  "deployer",
+  "component_vendor",
+  "rebrander_art25",
+]);
+
+export const VALID_RETENTION_CLASSES = new Set([
+  "six_months",
+  "six_years",
+  "ten_years",
+]);
+
+export interface EvidencePackVerdict {
+  ok: boolean;
+  systemId: string;
+  systemVersion: string;
+  retentionClass: string;
+  complianceCount: number;
+  envelopeCount: number;
+  testReportCount: number;
+  outOfEnvelopeCount: number;
+  retentionSealReceiptId: string;
+  warnings: string[];
+  errors: string[];
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Accepts either a raw EvidencePackManifest JSON string/Buffer or the
+ * gateway's `{ "manifest": { ... }, "retentionSeal": { ... } }` envelope.
+ */
+export function parseEvidencePack(raw: string | Buffer): Record<string, unknown> {
+  const text = typeof raw === "string" ? raw : raw.toString("utf8");
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch (err) {
+    throw new Error(`invalid evidence pack JSON: ${(err as Error).message}`);
+  }
+  if (!isPlainObject(data)) {
+    throw new Error("evidence pack JSON must be an object");
+  }
+  if (isPlainObject(data.manifest)) {
+    data = data.manifest;
+  }
+  const obj = data as Record<string, unknown>;
+  if (typeof obj.schemaVersion !== "string" || obj.schemaVersion.length === 0) {
+    throw new Error("missing schemaVersion");
+  }
+  return obj;
+}
+
+/**
+ * Validates EvidencePackManifest invariants fail-closed.
+ */
+export function verifyEvidencePack(manifest: Record<string, unknown>): EvidencePackVerdict {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+
+  const system = isPlainObject(manifest.system) ? manifest.system : {};
+  const retention = isPlainObject(manifest.retention) ? manifest.retention : {};
+  const envelopes = Array.isArray(manifest.envelopes) ? manifest.envelopes : [];
+  const reports = Array.isArray(manifest.testReports) ? manifest.testReports : [];
+  const articles = Array.isArray(manifest.complianceArticles) ? manifest.complianceArticles : [];
+  const sealId = typeof manifest.retentionSealReceiptId === "string" ? manifest.retentionSealReceiptId : "";
+  const exportedAt = typeof manifest.exportedAtUnix === "number" && Number.isFinite(manifest.exportedAtUnix)
+    ? Math.trunc(manifest.exportedAtUnix)
+    : 0;
+
+  if (manifest.schemaVersion !== "1.0") {
+    errors.push(`unsupported schemaVersion ${JSON.stringify(manifest.schemaVersion)} (expected "1.0")`);
+  }
+
+  const sysId = typeof system.systemId === "string" ? system.systemId : "";
+  const sysVersion = typeof system.version === "string" ? system.version : "";
+  const sysName = typeof system.name === "string" ? system.name : "";
+  const role = typeof system.role === "string" ? system.role : "";
+  const riskTier = typeof system.riskTier === "string" ? system.riskTier : "";
+  const sysRetention = typeof system.retentionClass === "string" ? system.retentionClass : "";
+
+  if (!sysId.trim()) errors.push("missing system.systemId");
+  if (!sysVersion.trim()) errors.push("missing system.version");
+  if (!sysName.trim()) errors.push("missing system.name");
+  if (!VALID_ROLES.has(role)) errors.push(`invalid system.role ${JSON.stringify(role)}`);
+  if (!VALID_RISK_TIERS.has(riskTier)) errors.push(`invalid system.riskTier ${JSON.stringify(riskTier)}`);
+  if (!VALID_RETENTION_CLASSES.has(sysRetention)) {
+    errors.push(`invalid system.retentionClass ${JSON.stringify(sysRetention)}`);
+  }
+
+  if (isPlainObject(system.assessment6_3)) {
+    const exemption = typeof system.assessment6_3.exemption === "string" ? system.assessment6_3.exemption : "none";
+    if (system.assessment6_3.performsProfiling === true && exemption !== "" && exemption !== "none") {
+      errors.push("profiling excludes Art. 6(3) exemption");
+    }
+  }
+  if (riskTier === "prohibited" && system.blockedDeploy !== true) {
+    errors.push("prohibited system must set blockedDeploy=true");
+  }
+
+  const retSysId = typeof retention.systemId === "string" ? retention.systemId : "";
+  const retClass = typeof retention.retentionClass === "string" ? retention.retentionClass : "";
+  const minRetain = typeof retention.minRetainUntilUnix === "number" && Number.isFinite(retention.minRetainUntilUnix)
+    ? Math.trunc(retention.minRetainUntilUnix)
+    : 0;
+  if (retSysId !== sysId) errors.push("retention.systemId does not match system.systemId");
+  if (!VALID_RETENTION_CLASSES.has(retClass)) {
+    errors.push(`invalid retention.retentionClass ${JSON.stringify(retClass)}`);
+  }
+  if (minRetain < exportedAt) errors.push("retention.minRetainUntilUnix precedes exportedAtUnix");
+  if (!sealId.trim()) errors.push("missing retentionSealReceiptId");
+
+  if (articles.length === 0) {
+    errors.push("missing complianceArticles");
+  } else {
+    const seen = new Set<string>();
+    for (const art of articles) {
+      const s = typeof art === "string" ? art : "";
+      if (!s.trim()) {
+        errors.push("empty entry in complianceArticles");
+      } else if (seen.has(s)) {
+        errors.push(`duplicate entry ${JSON.stringify(s)} in complianceArticles`);
+      }
+      seen.add(s);
+    }
+  }
+
+  const envIds = new Set<string>();
+  for (const env of envelopes) {
+    if (!isPlainObject(env)) {
+      errors.push("invalid change envelope entry");
+      continue;
+    }
+    const payload = isPlainObject(env.payload) ? env.payload : {};
+    const eid = typeof payload.envelopeId === "string" ? payload.envelopeId : "";
+    const rid = typeof env.receiptId === "string" ? env.receiptId : "";
+    if (!eid || !rid) {
+      errors.push("change envelope missing receiptId or envelopeId");
+      continue;
+    }
+    if (payload.systemId !== sysId) {
+      errors.push(`envelope ${JSON.stringify(eid)} belongs to different systemId`);
+    }
+    envIds.add(eid);
+  }
+
+  let outOfEnvelopeCount = 0;
+  for (const rep of reports) {
+    if (!isPlainObject(rep)) {
+      errors.push("invalid test report entry");
+      continue;
+    }
+    const payload = isPlainObject(rep.payload) ? rep.payload : {};
+    const sid = typeof payload.suiteId === "string" ? payload.suiteId : "";
+    const rid = typeof rep.receiptId === "string" ? rep.receiptId : "";
+    if (!sid || !rid) {
+      errors.push("test report missing receiptId or suiteId");
+      continue;
+    }
+    if (payload.systemId !== sysId) {
+      errors.push(`test report ${JSON.stringify(sid)} belongs to different systemId`);
+    }
+    const envRef = typeof payload.envelopeId === "string" ? payload.envelopeId : "";
+    if (envRef && !envIds.has(envRef)) {
+      warnings.push(`test report ${JSON.stringify(sid)} references unknown envelopeId ${JSON.stringify(envRef)}`);
+    }
+    if (payload.withinEnvelope === false) {
+      outOfEnvelopeCount += 1;
+      warnings.push(`test report ${JSON.stringify(sid)} breached change envelope`);
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    systemId: sysId,
+    systemVersion: sysVersion,
+    retentionClass: retClass,
+    complianceCount: articles.length,
+    envelopeCount: envelopes.length,
+    testReportCount: reports.length,
+    outOfEnvelopeCount,
+    retentionSealReceiptId: sealId,
+    warnings,
+    errors,
+  };
+}

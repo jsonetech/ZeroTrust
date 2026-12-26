@@ -30,6 +30,9 @@ public static class Program
 
     public static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--evidence-pack")
+            return EvidencePack.RunCli(args[1..]);
+
         CliOptions opts;
         try
         {
