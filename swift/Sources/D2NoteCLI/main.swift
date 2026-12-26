@@ -6,6 +6,40 @@ func failVerdict(_ code: Int, _ msg: String) -> VerdictOutput {
 }
 
 let args = Array(CommandLine.arguments.dropFirst())
+if args.first == "--evidence-pack" {
+    let rest = Array(args.dropFirst())
+    let jsonOut = rest.contains("--json")
+    let files = rest.filter { $0 != "--json" }
+    guard files.count == 1 else {
+        FileHandle.standardError.write(Data("usage: verify-d2 --evidence-pack <manifest.json> [--json]\n".utf8))
+        exit(Int32(D2NoteQuorum.exitUsage))
+    }
+    let data: Data
+    do { data = try Data(contentsOf: URL(fileURLWithPath: files[0])) }
+    catch {
+        FileHandle.standardError.write(Data("FAIL: read manifest: \(error.localizedDescription)\n".utf8))
+        exit(Int32(D2NoteQuorum.exitRead))
+    }
+    let manifest: [String: Any]
+    do { manifest = try EvidencePack.parse(data) }
+    catch {
+        FileHandle.standardError.write(Data("FAIL: \(error.localizedDescription)\n".utf8))
+        exit(Int32(D2NoteQuorum.exitFormat))
+    }
+    let v = EvidencePack.verify(manifest)
+    if jsonOut {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let encoded = try? enc.encode(v), let s = String(data: encoded, encoding: .utf8) {
+            print(s)
+        }
+    } else if v.ok {
+        print("OK: \(v.systemId)@\(v.systemVersion) (\(v.complianceCount) articles, \(v.envelopeCount) envelopes, \(v.testReportCount) reports, \(v.outOfEnvelopeCount) drift warnings)")
+    } else {
+        FileHandle.standardError.write(Data("FAIL: \(v.errors.joined(separator: "; "))\n".utf8))
+    }
+    exit(v.ok ? 0 : Int32(D2NoteQuorum.exitFormat))
+}
 if args.isEmpty {
     FileHandle.standardError.write(Data("FAIL: usage: verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>] [--json] | verify-d2 --note <file> [--witness-keys <dir>] [--policy <file>] [--json]\n".utf8))
     exit(Int32(D2NoteQuorum.exitUsage))

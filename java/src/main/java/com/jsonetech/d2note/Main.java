@@ -23,6 +23,10 @@ public final class Main {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length > 0 && "--evidence-pack".equals(args[0])) {
+            System.exit(EvidencePack.runCli(Arrays.copyOfRange(args, 1, args.length)));
+            return;
+        }
         CliOptions opts;
         try {
             opts = parseArgs(args);
