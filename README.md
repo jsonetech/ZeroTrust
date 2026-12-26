@@ -1,5 +1,7 @@
 # ZeroTrust — Clientes Verificadores Offline D2/C2SP (Multi-Lenguaje)
 
+[![NexusZT production attestations](https://nexus-zt-attestation-counter.sonet-bcn.workers.dev/v1/counter/badge.svg)](https://github.com/jsonetech/NexusZT/blob/main/docs/attestation-counter.md)
+
 Repositorio independiente de NexusZT que implementa **verificadores offline** de notas de checkpoint D2/C2SP en **7 lenguajes independientes** (**Go, TypeScript, Python, C#, Java, C y Swift**), con **verificación criptográfica real Ed25519 y ML-DSA-44 (FIPS 204)** en todos los clientes, sin stubs ni placeholders y sin depender de binarios ni librerías Rust de NexusZT.
 
 ---
