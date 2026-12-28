@@ -26,6 +26,7 @@ struct jm_value {
     bool bool_val;
     uint64_t uint_val;
     bool is_uint;
+    bool is_neg; /* true for clean negative integers (uint_val holds the magnitude) */
     char *str_val;
     size_t str_len;
     jm_value_t **items;

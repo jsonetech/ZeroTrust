@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.jsonetech.d2note;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Base64;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -11,9 +15,10 @@ import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters;
 import org.bouncycastle.crypto.generators.Ed25519KeyPairGenerator;
 import org.bouncycastle.crypto.KeyGenerationParameters;
 import org.bouncycastle.crypto.signers.Ed25519Signer;
-import org.bouncycastle.security.Security;
 
 final class EvidencePackTest {
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
     @Test
     void acceptsWrappedManifestAndReportsDriftWarning() throws Exception {
         byte[] raw = """
@@ -90,8 +95,8 @@ final class EvidencePackTest {
     void strictRequiresTrustKeysExit18() throws Exception {
         JsonNode manifest = validManifest();
         byte[] canon = canonicalBytes(manifest);
-        int[] res = EvidencePack.verifyRetentionSeal0(manifest, null, canon, new byte[0][]);
-        assertEquals(18, res[0]);
+        EvidencePack.SealResult res = EvidencePack.verifyRetentionSeal0(manifest, null, canon, new byte[0][]);
+        assertEquals(18, res.code());
     }
 
     @Test
@@ -106,8 +111,8 @@ final class EvidencePackTest {
         byte[] canon = canonicalBytes(manifest);
         JsonNode seal = signSeal(manifest, priv, pub, kid, "r-seal-1");
 
-        int[] res = EvidencePack.verifyRetentionSeal0(manifest, seal, canon, trusted);
-        assertEquals(0, res[0]);
+        EvidencePack.SealResult res = EvidencePack.verifyRetentionSeal0(manifest, seal, canon, trusted);
+        assertEquals(0, res.code());
 
         EvidencePack.Verdict v = EvidencePack.verifyEvidencePackStrict(manifest, seal, canon, trusted, false);
         assertTrue(v.ok());
@@ -145,8 +150,8 @@ final class EvidencePackTest {
         System.arraycopy(canon, 0, tampered, 0, canon.length);
         tampered[canon.length] = (byte) ' ';
 
-        int[] res = EvidencePack.verifyRetentionSeal0(manifest, seal, tampered, trusted);
-        assertEquals(10, res[0]);
+        EvidencePack.SealResult res = EvidencePack.verifyRetentionSeal0(manifest, seal, tampered, trusted);
+        assertEquals(10, res.code());
     }
 
     // ----- helpers -----
@@ -184,7 +189,7 @@ final class EvidencePackTest {
         return EvidencePack.parseDocument(json.getBytes(StandardCharsets.UTF_8)).manifest();
     }
 
-    static byte[] canonicalBytes(JsonNode manifest) {
+    static byte[] canonicalBytes(JsonNode manifest) throws Exception {
         return MAPPER.writeValueAsBytes(manifest);
     }
 

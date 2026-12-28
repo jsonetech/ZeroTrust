@@ -16,7 +16,9 @@ static char *read_all(const char *path, size_t *out_len) {
     long sz = ftell(f);
     rewind(f);
     char *buf = (char *)malloc((size_t)sz + 1);
-    size_t got = fread(buf, 1, (size_t)sz, f);
+    if (!buf) { fclose(f); return NULL; }
+    if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) { free(buf); fclose(f); return NULL; }
+    fclose(f);
     buf[sz] = '\0';
     *out_len = (size_t)sz;
     return buf;
@@ -53,12 +55,13 @@ int main(int argc, char **argv) {
     int rc = d2_verify_evidence_pack_strict(raw, len, NULL, 0, false, &v);
     expect("evidence_pack_no_keys_fail", rc, 18);
 
-    /* Strict: fabricated/invalid seal (tampered manifest hash) -> exit 10 */
-    /* Build a pack with a bogus seal */
+    /* Strict: fabricated/invalid seal with NO trust keys -> fail-closed exit 18.
+       d2_verify_retention_seal reports missing trust keys before any seal
+       crypto, so the verdict is never OK/0 (matches the Java/Go MCP servers). */
     const char *bad_pack = "{\"manifest\":{\"schemaVersion\":\"1.0\",\"system\":{\"systemId\":\"s\",\"version\":\"1\",\"name\":\"n\",\"role\":\"provider\",\"riskTier\":\"minimal\",\"retentionClass\":\"six_months\",\"blockedDeploy\":false},\"retention\":{\"systemId\":\"s\",\"retentionClass\":\"six_months\",\"minRetainUntilUnix\":2000000000},\"envelopes\":[],\"testReports\":[],\"complianceArticles\":[\"EP-INVENTORY\"],\"retentionSealReceiptId\":\"r1\",\"exportedAtUnix\":1000},\"retentionSeal\":{\"alg\":\"Ed25519\",\"kid\":\"0000000000000000\",\"payloadSha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"publicKeyHex\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"signatureHex\":\"000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"}}";
     uint8_t *empty_keys[1] = { NULL };
     rc = d2_verify_evidence_pack_strict(bad_pack, strlen(bad_pack), (const uint8_t **)empty_keys, 0, false, &v);
-    expect("evidence_pack_fabricated_seal_fail", rc, 10);
+    expect("evidence_pack_fabricated_seal_fail", rc, 18);
 
     printf("\n%d passed, %d failed\n", passed, failed);
     jm_free(root);

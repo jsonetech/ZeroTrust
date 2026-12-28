@@ -91,7 +91,7 @@ int main(int argc, char **argv) {
         }
     }
     size_t nkeys = 0;
-    const uint8_t **tkeys = policy ? d2note_policy_trusted_receipt_keys(policy, &nkeys) : NULL;
+    uint8_t **tkeys = policy ? d2note_policy_trusted_receipt_keys(policy, &nkeys) : NULL;
 
     bool dir = is_dir(path);
     char *raw = NULL;
@@ -106,7 +106,7 @@ int main(int argc, char **argv) {
         }
         if (!raw) {
             d2note_policy_free(policy);
-            free((void *)tkeys);
+            free(tkeys);
             fprintf(stderr, "FAIL: manifest.json not found in evidence pack directory\n");
             return 3;
         }
@@ -114,7 +114,7 @@ int main(int argc, char **argv) {
         raw = read_file(path, &raw_len);
         if (!raw) {
             d2note_policy_free(policy);
-            free((void *)tkeys);
+            free(tkeys);
             fprintf(stderr, "FAIL: read manifest: %s\n", path);
             return 3;
         }
@@ -150,14 +150,14 @@ int main(int argc, char **argv) {
     }
 
     d2_evidence_verdict_t v;
-    int rc = d2_verify_evidence_pack_strict(effective, effective_len, tkeys, nkeys, allow_unverified, &v);
+    d2_verify_evidence_pack_strict(effective, effective_len, (const uint8_t **)tkeys, nkeys, allow_unverified, &v);
     if (effective_allocated) free(effective);
     else free(raw);
-    free((void *)tkeys);
+    free(tkeys);
 
     if (json_out) {
         printf("{\n  \"ok\": %s,\n  \"status\": \"%s\",\n  \"exit_code\": %d,\n",
-               v.ok ? "true" : "false", v.status ? v.status : "FAIL", v.exit_code);
+               v.ok ? "true" : "false", v.status, v.exit_code);
         printf("  \"systemId\": "); print_json_escaped(v.system_id);
         printf(",\n  \"systemVersion\": "); print_json_escaped(v.system_version);
         printf(",\n  \"retentionClass\": "); print_json_escaped(v.retention_class);

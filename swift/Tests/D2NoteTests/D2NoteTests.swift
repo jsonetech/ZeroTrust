@@ -40,6 +40,9 @@ final class D2NoteTests: XCTestCase {
             let expectStatus = tc["expect_status"] as! String
             let expectExit = tc["expect_exit"] as! Int
 
+            var allowUnverified = false
+            if let au = tc["allow_unverified"] as? Bool { allowUnverified = au }
+
             var policy: Policy?
             if let polObj = tc["policy"], !(polObj is NSNull) {
                 let polData = try JSONSerialization.data(withJSONObject: polObj)
@@ -56,7 +59,7 @@ final class D2NoteTests: XCTestCase {
                 let lines = D2NoteParser.splitNoteLines(noteText)
                 let sigLines = lines.count > 3 ? Array(lines[3...]) : []
                 try D2NoteParser.processSignatures(note: note, sigLines: sigLines, policy: policy)
-                let verdict = D2NoteQuorum.verify(note: note, policy: policy, logSignatureVerified: note.logSignatureVerified, keysProvided: keysProvided)
+                let verdict = D2NoteQuorum.verify(note: note, policy: policy, logSignatureVerified: note.logSignatureVerified, keysProvided: keysProvided, allowUnverified: allowUnverified)
                 XCTAssertEqual(verdict.ok, expectOk, id)
                 XCTAssertEqual(verdict.status, expectStatus, id)
                 XCTAssertEqual(verdict.exit_code, expectExit, id)

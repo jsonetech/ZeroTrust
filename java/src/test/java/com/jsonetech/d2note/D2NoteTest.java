@@ -66,7 +66,8 @@ class D2NoteTest {
             String[] lines = Parser.splitNoteLines(noteText);
             String[] sigLines = lines.length > 3 ? Arrays.copyOfRange(lines, 3, lines.length) : new String[0];
             Parser.processSignatures(note, sigLines, policy);
-            Quorum.VerdictOutput verdict = Quorum.verify(note, policy, note.logSignatureVerified, keysProvided);
+            boolean allowUnverified = tc.has("allow_unverified") && tc.get("allow_unverified").asBoolean(false);
+            Quorum.VerdictOutput verdict = Quorum.verify(note, policy, note.logSignatureVerified, keysProvided, allowUnverified);
             assertEquals(expectOk, verdict.ok(), id);
             assertEquals(expectStatus, verdict.status(), id);
             assertEquals(expectExit, verdict.exit_code(), id);

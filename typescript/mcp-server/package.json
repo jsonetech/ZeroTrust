@@ -1,0 +1,18 @@
+{
+  "name": "@zerotrust/mcp-server-d2note",
+  "version": "1.0.0",
+  "description": "MCP stdio server (JSON-RPC 2.0) for ZeroTrust D2/C2SP offline verification — TypeScript",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "test": "node --experimental-vm-modules node_modules/.bin/vitest run"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "typescript": "^5.0.0",
+    "vitest": "^1.0.0",
+    "@types/node": "^20.0.0"
+  }
+}
