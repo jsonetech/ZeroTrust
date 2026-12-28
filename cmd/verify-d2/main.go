@@ -31,7 +31,7 @@ type CheckpointJSON struct {
 
 type VerdictOutput struct {
 	OK          bool     `json:"ok"`
-	Status      string   `json:"status"` // "OK", "WARNING", "FAIL"
+	Status      string   `json:"status"` // "OK", "UNVERIFIED", "FAIL"
 	ExitCode    int      `json:"exit_code"`
 	Origin      string   `json:"origin,omitempty"`
 	TreeSize    uint64   `json:"tree_size,omitempty"`
@@ -47,11 +47,12 @@ type VerdictOutput struct {
 }
 
 type cliOptions struct {
-	bundleDir      string
-	noteFile       string
-	witnessKeysDir string
-	policyFile     string
-	jsonOutput     bool
+	bundleDir       string
+	noteFile        string
+	witnessKeysDir  string
+	policyFile      string
+	allowUnverified bool
+	jsonOutput      bool
 }
 
 func main() {
@@ -68,6 +69,8 @@ func main() {
 		_ = enc.Encode(out)
 	} else if out.OK {
 		fmt.Println(out.Message)
+	} else if out.Status == "UNVERIFIED" {
+		fmt.Fprintln(os.Stderr, out.Message)
 	} else {
 		fmt.Fprintln(os.Stderr, "FAIL: "+out.Message)
 	}
@@ -77,7 +80,7 @@ func main() {
 func parseArgs(args []string) (cliOptions, error) {
 	var opts cliOptions
 	if len(args) == 0 {
-		return opts, errors.New("usage: verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>] [--json] | verify-d2 --note <file> [--witness-keys <dir>] [--policy <file>] [--json]")
+		return opts, errors.New("usage: verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>] [--allow-unverified] [--json] | verify-d2 --note <file> [--witness-keys <dir>] [--policy <file>] [--allow-unverified] [--json]")
 	}
 
 	for i := 0; i < len(args); i++ {
@@ -104,6 +107,8 @@ func parseArgs(args []string) (cliOptions, error) {
 			}
 			i++
 			opts.witnessKeysDir = args[i]
+		case "--allow-unverified":
+			opts.allowUnverified = true
 		case "--json":
 			opts.jsonOutput = true
 		default:
@@ -126,32 +131,6 @@ func parseArgs(args []string) (cliOptions, error) {
 	return opts, nil
 }
 
-func mergeWitnessKeysIntoPolicy(policy *d2note.Policy, witnessKeys map[string][]byte) *d2note.Policy {
-	if len(witnessKeys) == 0 {
-		return policy
-	}
-	merged := &d2note.Policy{}
-	if policy != nil {
-		merged.LogVkeys = append(merged.LogVkeys, policy.LogVkeys...)
-		merged.Witnesses = append(merged.Witnesses, policy.Witnesses...)
-	}
-	existing := make(map[string]bool, len(merged.Witnesses))
-	for _, w := range merged.Witnesses {
-		existing[w.Name] = true
-	}
-	for wid, pk := range witnessKeys {
-		if existing[wid] {
-			continue
-		}
-		merged.Witnesses = append(merged.Witnesses, d2note.WitnessPolicy{
-			Name:      wid,
-			Operator:  wid,
-			PublicKey: pk,
-		})
-	}
-	return merged
-}
-
 func run(opts cliOptions) VerdictOutput {
 	var policy *d2note.Policy
 	if opts.policyFile != "" {
@@ -164,6 +143,19 @@ func run(opts cliOptions) VerdictOutput {
 			}
 			return failVerdict(ExitRead, "policy not readable: "+err.Error())
 		}
+	}
+
+	var keysProvided bool
+	if opts.witnessKeysDir != "" {
+		witnessKeys, err := d2note.LeerClavesWitness(opts.witnessKeysDir)
+		if err != nil {
+			return failVerdict(ExitRead, "witness-keys/ not readable: "+err.Error())
+		}
+		policy = d2note.MergeWitnessKeysIntoPolicy(policy, witnessKeys)
+		keysProvided = true
+	}
+	if policy != nil {
+		keysProvided = true
 	}
 
 	var (
@@ -232,23 +224,10 @@ func run(opts cliOptions) VerdictOutput {
 			return failVerdict(ExitFormat, err.Error())
 		}
 		var bCode int
-		bundleRes, bCode, err = d2note.VerifyBundleArtifacts(opts.bundleDir, cpJSON.LeafIndex, cpJSON.TreeSize, note.Root)
+		bundleRes, bCode, err = d2note.VerifyBundleArtifacts(opts.bundleDir, cpJSON.LeafIndex, cpJSON.TreeSize, note.Root, policy.TrustedReceiptKeys())
 		if err != nil {
 			return failVerdict(bCode, err.Error())
 		}
-	}
-
-	var keysProvided bool
-	if opts.witnessKeysDir != "" {
-		witnessKeys, err := d2note.LeerClavesWitness(opts.witnessKeysDir)
-		if err != nil {
-			return failVerdict(ExitRead, "witness-keys/ not readable: "+err.Error())
-		}
-		policy = mergeWitnessKeysIntoPolicy(policy, witnessKeys)
-		keysProvided = true
-	}
-	if policy != nil {
-		keysProvided = true
 	}
 
 	lines := strings.Split(normalized, "\n")
@@ -265,9 +244,11 @@ func run(opts cliOptions) VerdictOutput {
 		return failVerdict(code, err.Error())
 	}
 
-	veredicto, _, err := d2note.VerificarQuorum(note, policy, note.LogSignatureVerified, keysProvided)
+	veredicto, code, err := d2note.VerificarQuorum(note, policy, note.LogSignatureVerified, keysProvided, opts.allowUnverified)
 	if err != nil {
-		code := classifyError(err.Error())
+		if code == 0 {
+			code = classifyError(err.Error())
+		}
 		return VerdictOutput{
 			OK:          false,
 			Status:      "FAIL",
@@ -283,13 +264,15 @@ func run(opts cliOptions) VerdictOutput {
 	}
 
 	status := "OK"
-	if strings.HasPrefix(veredicto, "WARNING:") {
-		status = "WARNING"
+	ok := true
+	if strings.HasPrefix(veredicto, "UNVERIFIED:") {
+		status = "UNVERIFIED"
+		ok = false
 	}
 	return VerdictOutput{
-		OK:          true,
+		OK:          ok,
 		Status:      status,
-		ExitCode:    ExitOK,
+		ExitCode:    code,
 		Origin:      note.Origin,
 		TreeSize:    note.TreeSize,
 		Root:        hex.EncodeToString(note.Root),

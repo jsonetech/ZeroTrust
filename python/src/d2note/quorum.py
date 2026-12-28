@@ -17,7 +17,7 @@ EXIT_POLICY = 18
 @dataclass
 class VerdictOutput:
     ok: bool
-    status: str  # "OK", "WARNING", "FAIL"
+    status: str  # "OK", "UNVERIFIED", "FAIL"
     exit_code: int
     message: str
     origin: str | None = None
@@ -56,12 +56,29 @@ def verify_quorum(
     policy: Policy | None,
     log_signature_verified: bool,
     keys_provided: bool,
+    allow_unverified: bool = False,
 ) -> VerdictOutput:
+    """Apply D2 quorum rules fail-closed (A3).
+
+    Mirrors Go VerificarQuorum:
+      - B1: policy log vkey for origin and log signature not verified -> exit 18 (policy).
+      - Security fix: cosigs >= 2 && verified == 0 && keysProvided -> exit 17 (quorum).
+      - cosigs >= 2 && verified >= 2 -> OK exit 0.
+      - cosigs >= 2 && verified == 0 -> UNVERIFIED exit 17 if allow_unverified, else FAIL exit 17.
+      - cosigs >= 2 && 1 <= verified < 2 -> FAIL exit 17.
+      - cosigs < 2 -> UNVERIFIED exit 17 if !keysProvided && allow_unverified, else FAIL exit 17.
+    Never returns OK/0 or WARNING for an unverified note.
+    """
     cosigs = note.distinct_cosignatures()
     verified = note.verified_cosignatures()
     root_hex = note.root.hex()
 
-    if policy is not None and policy.log_vkey_for_origin(note.origin) is not None and not log_signature_verified:
+    # B1: if the policy declares a log key, the log signature must be verified.
+    if (
+        policy is not None
+        and policy.log_vkey_for_origin(note.origin) is not None
+        and not log_signature_verified
+    ):
         return VerdictOutput(
             ok=False,
             status="FAIL",
@@ -75,6 +92,7 @@ def verify_quorum(
             message="log checkpoint signature required but not verified",
         )
 
+    # Security fix (A3-1): fail-open when cosigs >= 2 && verified == 0 with keys provided.
     if cosigs >= 2 and verified == 0 and keys_provided:
         return VerdictOutput(
             ok=False,
@@ -104,17 +122,30 @@ def verify_quorum(
         )
 
     if cosigs >= 2 and verified == 0:
+        if allow_unverified:
+            return VerdictOutput(
+                ok=False,
+                status="UNVERIFIED",
+                exit_code=EXIT_QUORUM,
+                origin=note.origin,
+                tree_size=note.tree_size,
+                root=root_hex,
+                cosignatures=cosigs,
+                verified=verified,
+                log_verified=log_signature_verified,
+                message=f"UNVERIFIED: witness-keys absent: {cosigs} cosignatures present, none verified (--allow-unverified)",
+            )
         return VerdictOutput(
-            ok=True,
-            status="WARNING",
-            exit_code=EXIT_OK,
+            ok=False,
+            status="FAIL",
+            exit_code=EXIT_QUORUM,
             origin=note.origin,
             tree_size=note.tree_size,
             root=root_hex,
             cosignatures=cosigs,
             verified=verified,
             log_verified=log_signature_verified,
-            message=f"WARNING: witness-keys absent: {cosigs} cosignatures present, none verified",
+            message="trust keys required: at least 2 witness cosignatures must verify with witness-keys or --policy keys (witness-keys absent)",
         )
 
     if cosigs >= 2 and 1 <= verified < 2:
@@ -131,6 +162,46 @@ def verify_quorum(
             message=f"at least 2 witness cosignatures must verify with witness-keys, verified {verified}",
         )
 
+    if cosigs < 2:
+        if not keys_provided and allow_unverified:
+            return VerdictOutput(
+                ok=False,
+                status="UNVERIFIED",
+                exit_code=EXIT_QUORUM,
+                origin=note.origin,
+                tree_size=note.tree_size,
+                root=root_hex,
+                cosignatures=cosigs,
+                verified=verified,
+                log_verified=log_signature_verified,
+                message=f"UNVERIFIED: witness-keys absent: {cosigs} cosignatures present, none verified (--allow-unverified)",
+            )
+        if not keys_provided:
+            return VerdictOutput(
+                ok=False,
+                status="FAIL",
+                exit_code=EXIT_QUORUM,
+                origin=note.origin,
+                tree_size=note.tree_size,
+                root=root_hex,
+                cosignatures=cosigs,
+                verified=verified,
+                log_verified=log_signature_verified,
+                message="trust keys required: provide witness-keys or --policy keys to verify checkpoint.note",
+            )
+        return VerdictOutput(
+            ok=False,
+            status="FAIL",
+            exit_code=EXIT_QUORUM,
+            origin=note.origin,
+            tree_size=note.tree_size,
+            root=root_hex,
+            cosignatures=cosigs,
+            verified=verified,
+            log_verified=log_signature_verified,
+            message=f"checkpoint.note needs at least 2 witness cosignatures, found {cosigs}",
+        )
+
     return VerdictOutput(
         ok=False,
         status="FAIL",
@@ -141,7 +212,7 @@ def verify_quorum(
         cosignatures=cosigs,
         verified=verified,
         log_verified=log_signature_verified,
-        message=f"checkpoint.note needs at least 2 witness cosignatures, found {cosigs}",
+        message="checkpoint.note verification failed",
     )
 
 

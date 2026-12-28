@@ -29,6 +29,7 @@ c/build/
 
 # Swift
 swift/.build/
+swift/build/
 
 # OS / Editor noise
 .DS_Store

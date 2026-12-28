@@ -132,8 +132,22 @@ func RebuildSignedReceiptLeaf(env ReceiptEnvelope, receiptCanonical []byte) []by
 	return buf.Bytes()
 }
 
-// VerifyReceiptEnvelope validates receipt.envelope.json against receipt.canonical.json.
-func VerifyReceiptEnvelope(envRaw, receiptCanonical []byte) (ReceiptEnvelope, error) {
+// IsTrustedEd25519Key reports whether pk matches one of the caller-supplied trust anchors.
+func IsTrustedEd25519Key(pk []byte, trusted [][]byte) bool {
+	if len(pk) != ed25519.PublicKeySize || len(trusted) == 0 {
+		return false
+	}
+	for _, k := range trusted {
+		if bytes.Equal(k, pk) {
+			return true
+		}
+	}
+	return false
+}
+
+// VerifyReceiptEnvelope validates receipt.envelope.json against receipt.canonical.json
+// and requires publicKeyHex to match a caller-supplied trust key (A3-2).
+func VerifyReceiptEnvelope(envRaw, receiptCanonical []byte, trustedKeys [][]byte) (ReceiptEnvelope, error) {
 	var env ReceiptEnvelope
 	if err := json.Unmarshal(envRaw, &env); err != nil {
 		return env, fmt.Errorf("receipt.envelope.json invalid JSON: %w", err)
@@ -164,6 +178,12 @@ func VerifyReceiptEnvelope(envRaw, receiptCanonical []byte) (ReceiptEnvelope, er
 	if err != nil || len(pubKey) != ed25519.PublicKeySize || EsClaveCero(pubKey) {
 		return env, errors.New("receipt.envelope.json publicKeyHex is invalid or all-zero")
 	}
+	if len(trustedKeys) == 0 {
+		return env, errors.New("receipt.envelope.json publicKeyHex cannot be verified: no trust keys provided (--policy receipt_keys/logs or --witness-keys)")
+	}
+	if !IsTrustedEd25519Key(pubKey, trustedKeys) {
+		return env, errors.New("receipt.envelope.json publicKeyHex is not trusted by policy or witness-keys")
+	}
 	pubHash := sha256.Sum256(pubKey)
 	expectedKid := hex.EncodeToString(pubHash[:8])
 	if expectedKid != env.Kid {
@@ -184,8 +204,8 @@ func VerifyReceiptEnvelope(envRaw, receiptCanonical []byte) (ReceiptEnvelope, er
 }
 
 // VerifyBundleArtifacts verifies optional receipt signature, Merkle inclusion proof, and TSA token presence.
-// Returns (result, exitCode, err); exitCode is 0 on success, 4 for format errors, 10 for crypto errors.
-func VerifyBundleArtifacts(bundleDir string, leafIndex, treeSize uint64, root []byte) (BundleVerification, int, error) {
+// Returns (result, exitCode, err); exitCode is 0 on success, 4 format, 10 crypto, 18 policy (untrusted receipt key).
+func VerifyBundleArtifacts(bundleDir string, leafIndex, treeSize uint64, root []byte, trustedKeys [][]byte) (BundleVerification, int, error) {
 	var res BundleVerification
 	if len(root) != 32 {
 		return res, 4, errors.New("bundle root must be 32 bytes")
@@ -216,11 +236,14 @@ func VerifyBundleArtifacts(bundleDir string, leafIndex, treeSize uint64, root []
 		if err != nil {
 			return res, 3, fmt.Errorf("receipt.canonical.json not readable: %w", err)
 		}
-		env, err := VerifyReceiptEnvelope(envRaw, recRaw)
+		env, err := VerifyReceiptEnvelope(envRaw, recRaw, trustedKeys)
 		if err != nil {
 			code := 10
-			if strings.Contains(err.Error(), "invalid JSON") || strings.Contains(err.Error(), "must be ") {
+			msg := err.Error()
+			if strings.Contains(msg, "invalid JSON") || strings.Contains(msg, "must be ") {
 				code = 4
+			} else if strings.Contains(msg, "not trusted") || strings.Contains(msg, "no trust keys provided") {
+				code = 18
 			}
 			return res, code, err
 		}

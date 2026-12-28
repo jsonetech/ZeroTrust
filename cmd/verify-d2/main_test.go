@@ -18,8 +18,9 @@ type manifestFile struct {
 		ID           string          `json:"id"`
 		NoteText     string          `json:"note_text"`
 		Policy       json.RawMessage `json:"policy"`
-		KeysProvided bool            `json:"keys_provided"`
-		ExpectOK     bool            `json:"expect_ok"`
+		KeysProvided    bool            `json:"keys_provided"`
+		AllowUnverified bool            `json:"allow_unverified"`
+		ExpectOK        bool            `json:"expect_ok"`
 		ExpectStatus string          `json:"expect_status"`
 		ExpectExit   int             `json:"expect_exit"`
 	} `json:"cases"`
@@ -104,7 +105,7 @@ func TestCLI_SharedVectors(t *testing.T) {
 			if err := os.WriteFile(notePath, []byte(tc.NoteText), 0644); err != nil {
 				t.Fatal(err)
 			}
-			opts := cliOptions{noteFile: notePath}
+			opts := cliOptions{noteFile: notePath, allowUnverified: tc.AllowUnverified}
 			if len(tc.Policy) > 0 && string(tc.Policy) != "null" {
 				policyPath := filepath.Join(tmp, "policy.json")
 				if err := os.WriteFile(policyPath, tc.Policy, 0644); err != nil {

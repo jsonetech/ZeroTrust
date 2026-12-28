@@ -44,7 +44,7 @@ def test_shared_vector(tc: dict) -> None:
         lines = split_note_lines(tc["note_text"])
         sig_lines = lines[3:] if len(lines) > 3 else []
         process_signatures(note, sig_lines, policy)
-        verdict = verify_quorum(note, policy, note.log_signature_verified, tc["keys_provided"])
+        verdict = verify_quorum(note, policy, note.log_signature_verified, tc["keys_provided"], allow_unverified=tc.get("allow_unverified", False))
         assert verdict.ok == tc["expect_ok"]
         assert verdict.status == tc["expect_status"]
         assert verdict.exit_code == tc["expect_exit"]

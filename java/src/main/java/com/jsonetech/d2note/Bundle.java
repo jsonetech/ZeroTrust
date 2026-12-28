@@ -98,7 +98,7 @@ public final class Bundle {
         return bos.toByteArray();
     }
 
-    public static ReceiptEnvelope verifyReceiptEnvelope(String envRaw, byte[] receiptCanonical) {
+    public static ReceiptEnvelope verifyReceiptEnvelope(String envRaw, byte[] receiptCanonical, byte[][] trustedKeys) {
         JsonNode node;
         try {
             node = MAPPER.readTree(envRaw);
@@ -128,6 +128,16 @@ public final class Bundle {
         if (pubKey.length != 32 || Crypto.isZeroKey(pubKey)) {
             throw new IllegalStateException("receipt.envelope.json publicKeyHex is invalid or all-zero");
         }
+        if (trustedKeys == null || trustedKeys.length == 0) {
+            throw new IllegalStateException("receipt.envelope.json publicKeyHex cannot be verified: no trust keys provided (--policy receipt_keys/logs or --witness-keys)");
+        }
+        boolean trusted = false;
+        for (byte[] tk : trustedKeys) {
+            if (Arrays.equals(tk, pubKey)) { trusted = true; break; }
+        }
+        if (!trusted) {
+            throw new IllegalStateException("receipt.envelope.json publicKeyHex is not trusted by policy or witness-keys");
+        }
         String expectedKid = HEX.formatHex(Arrays.copyOf(sha256(pubKey), 8));
         if (!expectedKid.equals(kid)) {
             throw new IllegalStateException("receipt.envelope.json kid " + kid + " differs from SHA-256(publicKey)[:8] " + expectedKid);
@@ -150,7 +160,7 @@ public final class Bundle {
         return f.asText();
     }
 
-    public static BundleCheckOutcome verifyBundleArtifacts(Path bdir, BigInteger leafIndex, BigInteger treeSize, byte[] root) {
+    public static BundleCheckOutcome verifyBundleArtifacts(Path bdir, BigInteger leafIndex, BigInteger treeSize, byte[] root, byte[][] trustedKeys) {
         Path envPath = bdir.resolve("receipt.envelope.json");
         Path recPath = bdir.resolve("receipt.canonical.json");
         Path leafPath = bdir.resolve("receipt.leaf.canonical.json");
@@ -170,7 +180,7 @@ public final class Bundle {
                     return new BundleCheckOutcome(null, Quorum.EXIT_FORMAT, "bundle must contain both receipt.envelope.json and receipt.canonical.json");
                 }
                 byte[] recRaw = Files.readAllBytes(recPath);
-                ReceiptEnvelope env = verifyReceiptEnvelope(Files.readString(envPath, StandardCharsets.UTF_8), recRaw);
+                ReceiptEnvelope env = verifyReceiptEnvelope(Files.readString(envPath, StandardCharsets.UTF_8), recRaw, trustedKeys);
                 rebuiltLeaf = rebuildSignedReceiptLeaf(env, recRaw);
                 receiptVerified = true;
             }
@@ -200,7 +210,9 @@ public final class Bundle {
         } catch (IllegalArgumentException e) {
             return new BundleCheckOutcome(null, Quorum.EXIT_FORMAT, e.getMessage());
         } catch (IllegalStateException e) {
-            return new BundleCheckOutcome(null, Quorum.EXIT_CRYPTO, e.getMessage());
+            var msg = e.getMessage();
+            int code = (msg != null && (msg.contains("not trusted") || msg.contains("no trust keys provided"))) ? Quorum.EXIT_POLICY : Quorum.EXIT_CRYPTO;
+            return new BundleCheckOutcome(null, code, msg);
         }
 
         Tsa.TsaOutcome tsaOut = Tsa.verifyBundleTsaTokens(bdir, root);

@@ -70,7 +70,7 @@ describe("D2/C2SP TypeScript shared vectors", () => {
         expect(verdict.exit_code).toBe(tc.expect_exit);
       } catch (e) {
         expect(tc.expect_ok).toBe(false);
-        expect(tc.expect_status).toBe("FAIL");
+        expect(["FAIL", "UNVERIFIED"]).toContain(tc.expect_status);
         expect(classifyError((e as Error).message)).toBe(tc.expect_exit);
       }
     });

@@ -3,6 +3,16 @@
  * Offline validator for NexusZT Auditor Evidence Pack manifests (schemaVersion "1.0").
  */
 
+import fs from "node:fs";
+import path from "node:path";
+import { verifyEd25519, decodeHex, bytesToHex, isZeroKey, bytesEqual } from "./crypto.js";
+import { sha256 } from "@noble/hashes/sha256";
+import { RECEIPT_V12_DOMAIN } from "./bundle.js";
+import { EXIT_OK, EXIT_CRYPTO, EXIT_POLICY, EXIT_FORMAT } from "./verify.js";
+
+const LOWER_HEX_RE = /^[0-9a-f]+$/;
+const encoder = new TextEncoder();
+
 export const VALID_RISK_TIERS = new Set([
   "prohibited",
   "high_risk_annex_i",
@@ -198,5 +208,120 @@ export function verifyEvidencePack(manifest: Record<string, unknown>): EvidenceP
     retentionSealReceiptId: sealId,
     warnings,
     errors,
+  };
+}
+
+export interface EvidencePackSeal {
+  alg: string;
+  kid: string;
+  payloadSha256: string;
+  publicKeyHex: string;
+  signatureHex: string;
+}
+
+export function parseSeal(raw: string | Buffer): EvidencePackSeal {
+  const text = typeof raw === "string" ? raw : raw.toString("utf8");
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error("invalid retention seal JSON");
+  }
+  if (!isPlainObject(data)) throw new Error("retention seal must be an object");
+  const s = data as Record<string, unknown>;
+  if (s.alg !== "Ed25519") throw new Error("retention seal alg must be Ed25519");
+  if (typeof s.kid !== "string" || s.kid.length !== 16 || !LOWER_HEX_RE.test(s.kid)) {
+    throw new Error("retention seal kid must be 16 lowercase hex");
+  }
+  if (typeof s.payloadSha256 !== "string" || s.payloadSha256.length !== 64 || !LOWER_HEX_RE.test(s.payloadSha256)) {
+    throw new Error("retention seal payloadSha256 must be 64 lowercase hex");
+  }
+  if (typeof s.publicKeyHex !== "string" || s.publicKeyHex.length !== 64 || !LOWER_HEX_RE.test(s.publicKeyHex)) {
+    throw new Error("retention seal publicKeyHex must be 64 lowercase hex");
+  }
+  if (typeof s.signatureHex !== "string" || s.signatureHex.length !== 128 || !LOWER_HEX_RE.test(s.signatureHex)) {
+    throw new Error("retention seal signatureHex must be 128 lowercase hex");
+  }
+  return s as unknown as EvidencePackSeal;
+}
+
+export function verifyRetentionSeal(seal: EvidencePackSeal, manifestCanon: Uint8Array, trustedKeys: Uint8Array[]): void {
+  if (trustedKeys.length === 0) throw new Error("retention seal cannot be verified: no trust keys provided (--trust-keys)");
+  const pubKey = decodeHex(seal.publicKeyHex);
+  if (pubKey.length !== 32 || isZeroKey(pubKey)) throw new Error("retention seal publicKeyHex is invalid or all-zero");
+  if (!trustedKeys.some((k) => bytesEqual(k, pubKey))) throw new Error("retention seal publicKeyHex is not trusted by --trust-keys or --policy receipt_keys");
+  const expectedKid = bytesToHex(sha256(pubKey).slice(0, 8));
+  if (expectedKid !== seal.kid) throw new Error(`retention seal kid ${seal.kid} differs from SHA-256(publicKey)[:8] ${expectedKid}`);
+  const actualHash = bytesToHex(sha256(manifestCanon));
+  if (actualHash !== seal.payloadSha256) throw new Error(`retention seal payloadSha256 differs from SHA-256(manifest) ${actualHash}`);
+  const sig = decodeHex(seal.signatureHex);
+  const msg = new Uint8Array(RECEIPT_V12_DOMAIN.length + manifestCanon.length);
+  msg.set(RECEIPT_V12_DOMAIN, 0);
+  msg.set(manifestCanon, RECEIPT_V12_DOMAIN.length);
+  if (!verifyEd25519(`retention:${seal.kid}`, sig, msg, pubKey)) throw new Error("retention seal signature invalid");
+}
+
+export interface StrictEvidencePackVerdict {
+  ok: boolean;
+  status: "OK" | "UNVERIFIED" | "FAIL";
+  exit_code: number;
+  systemId: string;
+  systemVersion: string;
+  retentionClass: string;
+  complianceCount: number;
+  envelopeCount: number;
+  testReportCount: number;
+  outOfEnvelopeCount: number;
+  retentionSealReceiptId: string;
+  warnings: string[];
+  errors: string[];
+}
+
+export function verifyEvidencePackStrict(
+  manifest: Record<string, unknown>,
+  seal: EvidencePackSeal | undefined,
+  manifestCanon: Uint8Array,
+  trustedKeys: Uint8Array[],
+  allowUnverified: boolean
+): StrictEvidencePackVerdict {
+  const pack = verifyEvidencePack(manifest);
+  const { ok: packOk, ...packRest } = pack;
+  const errors = [...pack.errors];
+  const warnings = [...pack.warnings];
+
+  let sealError: Error | undefined;
+  if (seal) {
+    try {
+      verifyRetentionSeal(seal, manifestCanon, trustedKeys);
+    } catch (e) {
+      sealError = e as Error;
+    }
+  } else {
+    sealError = new Error("missing retentionSeal.json");
+  }
+
+  const allOk = packOk && errors.length === 0 && !sealError;
+
+  if (sealError) {
+    errors.push(sealError.message);
+    const code =
+      sealError.message.includes("no trust keys") ||
+      sealError.message.includes("not trusted") ||
+      sealError.message.includes("missing retentionSeal")
+        ? EXIT_POLICY
+        : EXIT_CRYPTO;
+    if (allowUnverified) {
+      return { ...packRest, ok: false, status: "UNVERIFIED", exit_code: code, errors, warnings };
+    }
+    return { ...packRest, ok: false, status: "FAIL", exit_code: code, errors, warnings };
+  }
+
+  return {
+    ...packRest,
+    ok: allOk,
+    status: "OK",
+    exit_code: allOk ? EXIT_OK : EXIT_FORMAT,
+    errors,
+    warnings,
   };
 }

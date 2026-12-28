@@ -120,6 +120,19 @@ public enum D2NoteCrypto {
         bytes.map { String(format: "%02x", $0) }.joined()
     }
 
+    public static func sha256(_ bytes: [UInt8]) -> [UInt8] {
+        #if canImport(CryptoKit)
+        return Array(SHA256.hash(data: Data(bytes)))
+        #else
+        var digest = [UInt8](repeating: 0, count: 32)
+        var outLen: UInt32 = 0
+        _ = bytes.withUnsafeBytes { ptr in
+            EVP_Digest(ptr.baseAddress, bytes.count, &digest, &outLen, EVP_sha256(), nil)
+        }
+        return digest
+        #endif
+    }
+
     public static func decodePublicKey32(_ val: String) throws -> [UInt8] {
         if let b = try? decodeHex(val), b.count == ed25519PubKeySize { return b }
         if let b = try? decodeBase64Strict(val), b.count == ed25519PubKeySize { return b }

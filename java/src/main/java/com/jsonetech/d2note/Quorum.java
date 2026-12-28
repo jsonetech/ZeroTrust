@@ -53,7 +53,7 @@ public final class Quorum {
         }
     }
 
-    public static VerdictOutput verify(Parser.CheckpointNote note, Policy policy, boolean logSignatureVerified, boolean keysProvided) {
+    public static VerdictOutput verify(Parser.CheckpointNote note, Policy policy, boolean logSignatureVerified, boolean keysProvided, boolean allowUnverified) {
         int cosigs = note.distinctCosignatures();
         int verified = note.verifiedCosignatures();
         String rootHex = Crypto.bytesToHex(note.root);
@@ -74,8 +74,12 @@ public final class Quorum {
         }
 
         if (cosigs >= 2 && verified == 0) {
-            return new VerdictOutput(true, "WARNING", EXIT_OK, note.origin, note.treeSize, rootHex, cosigs, verified, false, logSignatureVerified,
-                "WARNING: witness-keys absent: " + cosigs + " cosignatures present, none verified");
+            if (allowUnverified) {
+                return new VerdictOutput(false, "UNVERIFIED", EXIT_QUORUM, note.origin, note.treeSize, rootHex, cosigs, verified, false, logSignatureVerified,
+                    "UNVERIFIED: witness-keys absent: " + cosigs + " cosignatures present, none verified (--allow-unverified)");
+            }
+            return new VerdictOutput(false, "FAIL", EXIT_QUORUM, note.origin, note.treeSize, rootHex, cosigs, verified, false, logSignatureVerified,
+                "trust keys required: at least 2 witness cosignatures must verify with witness-keys or --policy keys (witness-keys absent)");
         }
 
         if (cosigs >= 2 && verified >= 1) {
@@ -83,8 +87,21 @@ public final class Quorum {
                 "at least 2 witness cosignatures must verify with witness-keys, verified " + verified);
         }
 
+        if (cosigs < 2) {
+            if (!keysProvided && allowUnverified) {
+                return new VerdictOutput(false, "UNVERIFIED", EXIT_QUORUM, note.origin, note.treeSize, rootHex, cosigs, verified, false, logSignatureVerified,
+                    "UNVERIFIED: witness-keys absent: " + cosigs + " cosignatures present, none verified (--allow-unverified)");
+            }
+            if (!keysProvided) {
+                return new VerdictOutput(false, "FAIL", EXIT_QUORUM, note.origin, note.treeSize, rootHex, cosigs, verified, false, logSignatureVerified,
+                    "trust keys required: provide witness-keys or --policy keys to verify checkpoint.note");
+            }
+            return new VerdictOutput(false, "FAIL", EXIT_QUORUM, note.origin, note.treeSize, rootHex, cosigs, verified, false, logSignatureVerified,
+                "checkpoint.note needs at least 2 witness cosignatures, found " + cosigs);
+        }
+
         return new VerdictOutput(false, "FAIL", EXIT_QUORUM, note.origin, note.treeSize, rootHex, cosigs, verified, false, logSignatureVerified,
-            "checkpoint.note needs at least 2 witness cosignatures, found " + cosigs);
+            "checkpoint.note verification failed");
     }
 
     public static int classifyError(String msg) {

@@ -149,6 +149,7 @@ int d2note_verify_bundle_artifacts(
     const char *bundle_dir,
     uint64_t leaf_index, uint64_t tree_size,
     const uint8_t expected_root[32],
+    const uint8_t **trusted_keys, size_t trusted_keys_len,
     d2note_bundle_result_t *out,
     char *err, size_t err_cap
 ) {
@@ -215,10 +216,28 @@ int d2note_verify_bundle_artifacts(
         }
         uint8_t *pub_bytes = NULL, *sig_bytes = NULL;
         size_t pub_len = 0, sig_len = 0;
-        if (!d2note_hex_decode(pk->str_val, &pub_bytes, &pub_len) || pub_len != 32 || d2note_is_zero_key(pub_bytes, 32) ||
-            !d2note_hex_decode(sig->str_val, &sig_bytes, &sig_len) || sig_len != 64) {
+        if (!d2note_hex_decode(pk->str_val, &pub_bytes, &pub_len) || pub_len != 32 || d2note_is_zero_key(pub_bytes, 32)) {
             free(pub_bytes); free(sig_bytes); jm_free(env); free(rec_raw);
-            snprintf(err, err_cap, "receipt.envelope.json key or signature invalid");
+            snprintf(err, err_cap, "receipt.envelope.json publicKeyHex is invalid or all-zero");
+            return D2NOTE_EXIT_CRYPTO;
+        }
+        if (trusted_keys_len == 0) {
+            free(pub_bytes); free(sig_bytes); jm_free(env); free(rec_raw);
+            snprintf(err, err_cap, "receipt.envelope.json publicKeyHex cannot be verified: no trust keys provided (--policy receipt_keys/logs or --witness-keys)");
+            return D2NOTE_EXIT_POLICY;
+        }
+        bool trusted = false;
+        for (size_t ti = 0; ti < trusted_keys_len; ti++) {
+            if (trusted_keys[ti] && memcmp(trusted_keys[ti], pub_bytes, 32) == 0) { trusted = true; break; }
+        }
+        if (!trusted) {
+            free(pub_bytes); free(sig_bytes); jm_free(env); free(rec_raw);
+            snprintf(err, err_cap, "receipt.envelope.json publicKeyHex is not trusted by policy or witness-keys");
+            return D2NOTE_EXIT_POLICY;
+        }
+        if (!d2note_hex_decode(sig->str_val, &sig_bytes, &sig_len) || sig_len != 64) {
+            free(pub_bytes); free(sig_bytes); jm_free(env); free(rec_raw);
+            snprintf(err, err_cap, "receipt.envelope.json signatureHex decode failed");
             return D2NOTE_EXIT_CRYPTO;
         }
         uint8_t pk_digest[32];

@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -115,7 +116,7 @@ public static class Bundle
         return outBytes;
     }
 
-    public static ReceiptEnvelope VerifyReceiptEnvelope(string envRaw, byte[] receiptCanonical)
+    public static ReceiptEnvelope VerifyReceiptEnvelope(string envRaw, byte[] receiptCanonical, byte[][] trustedKeys)
     {
         ReceiptEnvelope? env;
         try
@@ -146,6 +147,10 @@ public static class Bundle
         var pubKey = Convert.FromHexString(env.PublicKeyHex);
         if (pubKey.Length != 32 || Crypto.IsZeroKey(pubKey))
             throw new InvalidOperationException("receipt.envelope.json publicKeyHex is invalid or all-zero");
+        if (trustedKeys == null || trustedKeys.Length == 0)
+            throw new InvalidOperationException("receipt.envelope.json publicKeyHex cannot be verified: no trust keys provided (--policy receipt_keys/logs or --witness-keys)");
+        if (!trustedKeys.Any(pk => pk.AsSpan().SequenceEqual(pubKey)))
+            throw new InvalidOperationException("receipt.envelope.json publicKeyHex is not trusted by policy or witness-keys");
         var expectedKid = Convert.ToHexStringLower(SHA256.HashData(pubKey)[..8]);
         if (expectedKid != env.Kid)
             throw new InvalidOperationException($"receipt.envelope.json kid {env.Kid} differs from SHA-256(publicKey)[:8] {expectedKid}");
@@ -163,7 +168,8 @@ public static class Bundle
         string bundleDir,
         ulong leafIndex,
         ulong treeSize,
-        byte[] root)
+        byte[] root,
+        byte[][]? trustedKeys = null)
     {
         var res = new BundleVerification { TsaStatus = "absent" };
         var envPath = Path.Combine(bundleDir, "receipt.envelope.json");
@@ -184,13 +190,19 @@ public static class Bundle
             try
             {
                 var recRaw = File.ReadAllBytes(recPath);
-                var env = VerifyReceiptEnvelope(File.ReadAllText(envPath), recRaw);
+                var env = VerifyReceiptEnvelope(File.ReadAllText(envPath), recRaw, trustedKeys ?? []);
                 rebuiltLeaf = RebuildSignedReceiptLeaf(env, recRaw);
                 res.ReceiptVerified = true;
             }
             catch (FormatException ex)
             {
                 return (res, Quorum.ExitFormat, ex.Message);
+            }
+            catch (InvalidOperationException ex)
+            {
+                var msg = ex.Message;
+                var code = msg.Contains("not trusted") || msg.Contains("no trust keys provided") ? Quorum.ExitPolicy : Quorum.ExitCrypto;
+                return (res, code, msg);
             }
             catch (Exception ex)
             {

@@ -42,9 +42,10 @@ type TestCase struct {
 	Description  string      `json:"description"`
 	NoteText     string      `json:"note_text"`
 	Policy       *PolicyData `json:"policy,omitempty"`
-	KeysProvided bool        `json:"keys_provided"`
-	ExpectOK     bool        `json:"expect_ok"`
-	ExpectStatus string      `json:"expect_status"` // "OK", "WARNING", "FAIL"
+	KeysProvided    bool        `json:"keys_provided"`
+	AllowUnverified bool        `json:"allow_unverified,omitempty"`
+	ExpectOK        bool        `json:"expect_ok"`
+	ExpectStatus    string      `json:"expect_status"` // "OK", "UNVERIFIED", "FAIL"
 	ExpectExit   int         `json:"expect_exit"`   // unified CLI exit code
 	ExpectLegacy bool        `json:"expect_legacy,omitempty"`
 }
@@ -248,14 +249,45 @@ func main() {
 			ExpectExit:   17,
 		},
 		{
-			ID:           "T4_no_keys_warning",
-			Description:  "2 cosignatures present, no keys provided -> WARNING exit 0",
+			ID:           "T4_no_keys_fail",
+			Description:  "2 cosignatures present, no trust keys provided -> strict FAIL exit 17",
 			NoteText:     makeNote(origin, treeSize, rootB64, []string{w1Line, w2Line}, false),
 			Policy:       nil,
 			KeysProvided: false,
-			ExpectOK:     true,
-			ExpectStatus: "WARNING",
-			ExpectExit:   0,
+			ExpectOK:     false,
+			ExpectStatus: "FAIL",
+			ExpectExit:   17,
+		},
+		{
+			ID:              "A3_allow_unverified_unverified",
+			Description:     "2 cosignatures with no trust keys and --allow-unverified -> UNVERIFIED exit 17 (never OK/0)",
+			NoteText:        makeNote(origin, treeSize, rootB64, []string{w1Line, w2Line}, false),
+			Policy:          nil,
+			KeysProvided:    false,
+			AllowUnverified: true,
+			ExpectOK:        false,
+			ExpectStatus:    "UNVERIFIED",
+			ExpectExit:      17,
+		},
+		{
+			ID:           "A3_zero_cosigs_no_keys_fail",
+			Description:  "2 fake all-zero 76B cosignature payloads, no trust keys -> strict FAIL exit 17",
+			NoteText:     makeNote(origin, treeSize, rootB64, []string{"— w-ed1 " + base64.StdEncoding.EncodeToString(make([]byte, 76)), "— w-ed2 " + base64.StdEncoding.EncodeToString(make([]byte, 76))}, false),
+			Policy:       nil,
+			KeysProvided: false,
+			ExpectOK:     false,
+			ExpectStatus: "FAIL",
+			ExpectExit:   17,
+		},
+		{
+			ID:           "A3_zero_cosigs_with_keys_fail",
+			Description:  "2 fake all-zero 76B cosignature payloads with policy keys -> key_id mismatch crypto FAIL exit 10",
+			NoteText:     makeNote(origin, treeSize, rootB64, []string{"— w-ed1 " + base64.StdEncoding.EncodeToString(make([]byte, 76)), "— w-ed2 " + base64.StdEncoding.EncodeToString(make([]byte, 76))}, false),
+			Policy:       noLogPolicy,
+			KeysProvided: true,
+			ExpectOK:     false,
+			ExpectStatus: "FAIL",
+			ExpectExit:   10,
 		},
 		{
 			ID:           "T5_security_fail_open_fixed",

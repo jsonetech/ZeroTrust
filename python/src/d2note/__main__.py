@@ -29,13 +29,14 @@ class CliOptions:
     witness_keys_dir: str | None = None
     policy_file: str | None = None
     json_output: bool = False
+    allow_unverified: bool = False
 
 
 def parse_args(args: list[str]) -> CliOptions:
     if not args:
         raise ValueError(
-            "usage: verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>] [--json] | "
-            "verify-d2 --note <file> [--witness-keys <dir>] [--policy <file>] [--json]"
+            "usage: verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>] [--allow-unverified] [--json] | "
+            "verify-d2 --note <file> [--witness-keys <dir>] [--policy <file>] [--allow-unverified] [--json]"
         )
     opts = CliOptions()
     i = 0
@@ -59,6 +60,8 @@ def parse_args(args: list[str]) -> CliOptions:
                 raise ValueError("--witness-keys requires a directory path")
             i += 1
             opts.witness_keys_dir = args[i]
+        elif arg == "--allow-unverified":
+            opts.allow_unverified = True
         elif arg == "--json":
             opts.json_output = True
         elif arg.startswith("-"):
@@ -172,7 +175,7 @@ def run(opts: CliOptions) -> VerdictOutput:
         except ValueError as exc:
             return VerdictOutput(ok=False, status="FAIL", exit_code=EXIT_FORMAT, message=str(exc))
         bundle_res, b_code, b_err = verify_bundle_artifacts(
-            opts.bundle_dir or "", leaf_index_json, tree_size_json, note.root
+            opts.bundle_dir or "", leaf_index_json, tree_size_json, note.root, policy.trusted_receipt_keys() if policy else []
         )
         if b_err is not None:
             return VerdictOutput(ok=False, status="FAIL", exit_code=b_code, message=b_err)
@@ -198,7 +201,7 @@ def run(opts: CliOptions) -> VerdictOutput:
         msg = str(exc)
         return VerdictOutput(ok=False, status="FAIL", exit_code=classify_error(msg), message=msg)
 
-    verdict = verify_quorum(note, policy, note.log_signature_verified, keys_provided)
+    verdict = verify_quorum(note, policy, note.log_signature_verified, keys_provided, opts.allow_unverified)
     verdict.merkle_verified = bundle_res.merkle_verified
     verdict.receipt_verified = bundle_res.receipt_verified
     verdict.tsa_status = bundle_res.tsa_status

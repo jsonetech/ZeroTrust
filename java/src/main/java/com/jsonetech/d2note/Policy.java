@@ -23,6 +23,7 @@ public final class Policy {
 
     public final List<LogVkey> logVkeys = new ArrayList<>();
     public final List<WitnessPolicy> witnesses = new ArrayList<>();
+    public final List<byte[]> receiptKeys = new ArrayList<>();
 
     public LogVkey logVkeyForOrigin(String origin) {
         for (LogVkey lg : logVkeys) {
@@ -43,6 +44,21 @@ public final class Policy {
             if (w.name().equals(wid)) return w.publicKey();
         }
         return null;
+    }
+
+    public byte[][] trustedReceiptKeys() {
+        List<byte[]> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        java.util.function.Consumer<byte[]> add = pk -> {
+            if (pk.length != 32 || Crypto.isZeroKey(pk)) return;
+            String hex = Crypto.bytesToHex(pk);
+            if (!seen.add(hex)) return;
+            out.add(pk);
+        };
+        for (byte[] k : receiptKeys) add.accept(k);
+        for (LogVkey lg : logVkeys) add.accept(lg.publicKey());
+        for (WitnessPolicy w : witnesses) add.accept(w.publicKey());
+        return out.toArray(new byte[0][]);
     }
 
     public static Policy parseJson(String raw) throws IOException {
@@ -82,6 +98,15 @@ public final class Policy {
                 if (Crypto.isZeroKey(pk)) throw new IllegalArgumentException("witness vkey for " + name + " must not be all zeros");
                 if (!seenKeys.add(Crypto.bytesToHex(pk))) throw new IllegalArgumentException("duplicate witness public key for " + name);
                 p.witnesses.add(new WitnessPolicy(name, operator, pk));
+            }
+        }
+
+        JsonNode rk = root.get("receipt_keys");
+        if (rk != null && rk.isArray()) {
+            for (JsonNode node : rk) {
+                byte[] pk = Crypto.decodePublicKey32(node.asText());
+                if (Crypto.isZeroKey(pk)) throw new IllegalArgumentException("invalid receipt_keys entry: zero key");
+                p.receiptKeys.add(pk);
             }
         }
 

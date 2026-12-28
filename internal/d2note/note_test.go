@@ -210,12 +210,12 @@ func TestT3_QuorumInsuficiente1Verificada(t *testing.T) {
 	if err == nil {
 		t.Fatal("esperado error de quórum insuficiente")
 	}
-	if exitCode != 1 {
-		t.Fatalf("esperado exit 1, obtuvo %d", exitCode)
+	if exitCode != 17 {
+		t.Fatalf("esperado exit 17, obtuvo %d", exitCode)
 	}
 }
 
-func TestT4_SinWitnessKeysWarning(t *testing.T) {
+func TestT4_SinWitnessKeysFailClosed(t *testing.T) {
 	root := make([]byte, 32)
 	rootB64 := base64.StdEncoding.EncodeToString(root)
 	origin := "nexus-zt.log/" + hex.EncodeToString(root)
@@ -237,15 +237,17 @@ func TestT4_SinWitnessKeysWarning(t *testing.T) {
 		t.Fatalf("ProcesarFirmas: %v", err)
 	}
 
-	veredicto, exitCode, err := VerificarQuorum(note, nil, false, false)
-	if err != nil {
-		t.Fatalf("VerificarQuorum error: %v", err)
+	_, exitCode, err := VerificarQuorum(note, nil, false, false)
+	if err == nil || exitCode != 17 {
+		t.Fatalf("esperado fallo cerrado exit 17 sin claves, obtuvo exit=%d err=%v", exitCode, err)
 	}
-	if exitCode != 0 {
-		t.Fatalf("esperado exit 0 (WARNING), obtuvo %d", exitCode)
+
+	veredicto, unverifiedCode, err := VerificarQuorum(note, nil, false, false, true)
+	if err != nil || unverifiedCode != 17 {
+		t.Fatalf("esperado UNVERIFIED exit 17 con --allow-unverified, obtuvo exit=%d err=%v", unverifiedCode, err)
 	}
-	if !strings.HasPrefix(veredicto, "WARNING:") {
-		t.Fatalf("esperado WARNING, obtuvo: %s", veredicto)
+	if !strings.HasPrefix(veredicto, "UNVERIFIED:") {
+		t.Fatalf("esperado UNVERIFIED, obtuvo: %s", veredicto)
 	}
 }
 
@@ -398,8 +400,8 @@ func TestT10_DuplicadoWitnessID(t *testing.T) {
 	if err == nil {
 		t.Fatal("esperado error: solo 1 cosignatura distinta (< 2)")
 	}
-	if exitCode != 1 {
-		t.Fatalf("esperado exit 1, obtuvo %d", exitCode)
+	if exitCode != 17 {
+		t.Fatalf("esperado exit 17, obtuvo %d", exitCode)
 	}
 }
 
@@ -425,8 +427,8 @@ func TestT11_NotaSinFirmas(t *testing.T) {
 	if err == nil {
 		t.Fatal("esperado error: necesita al menos 2 cosignaturas")
 	}
-	if exitCode != 1 {
-		t.Fatalf("esperado exit 1, obtuvo %d", exitCode)
+	if exitCode != 17 {
+		t.Fatalf("esperado exit 17, obtuvo %d", exitCode)
 	}
 }
 
@@ -507,8 +509,8 @@ func TestT13_MLDSA44PlusEd25519SoloUnoVerifica(t *testing.T) {
 	if err == nil {
 		t.Fatal("esperado error: verified=1 < 2")
 	}
-	if exitCode != 1 {
-		t.Fatalf("esperado exit 1, obtuvo %d", exitCode)
+	if exitCode != 17 {
+		t.Fatalf("esperado exit 17, obtuvo %d", exitCode)
 	}
 }
 
@@ -650,8 +652,8 @@ func TestB1_LogSignatureRequerida(t *testing.T) {
 	if err == nil {
 		t.Fatal("esperado error: firma del log requerida")
 	}
-	if exitCode != 1 {
-		t.Fatalf("esperado exit 1, obtuvo %d", exitCode)
+	if exitCode != 18 {
+		t.Fatalf("esperado exit 18, obtuvo %d", exitCode)
 	}
 }
 
@@ -729,8 +731,8 @@ func TestB2_DosWitnessesMismoOperador(t *testing.T) {
 	if err == nil {
 		t.Fatal("esperado error: solo 1 operador distinto (< 2)")
 	}
-	if exitCode != 1 {
-		t.Fatalf("esperado exit 1, obtuvo %d", exitCode)
+	if exitCode != 17 {
+		t.Fatalf("esperado exit 17, obtuvo %d", exitCode)
 	}
 }
 
@@ -837,8 +839,8 @@ func TestSecurity_FailOpenConClaves(t *testing.T) {
 	if err == nil {
 		t.Fatal("esperado error: claves provistas pero ninguna verifica (fail-open)")
 	}
-	if exitCode != 1 {
-		t.Fatalf("esperado exit 1, obtuvo %d", exitCode)
+	if exitCode != 17 {
+		t.Fatalf("esperado exit 17, obtuvo %d", exitCode)
 	}
 }
 
@@ -924,7 +926,7 @@ func TestMLDSA44_RealKeySignAndVerifyQuorum(t *testing.T) {
 		t.Fatalf("esperado 1 verificada con firma ML-DSA-44 alterada, obtuvo %d", badNote.CosignaturasVerificadas())
 	}
 	_, badExit, badErr := VerificarQuorum(badNote, policy, false, true)
-	if badErr == nil || badExit != 1 {
-		t.Fatalf("esperado fallo exit 1 con firma ML-DSA-44 alterada, obtuvo %d %v", badExit, badErr)
+	if badErr == nil || badExit != 17 {
+		t.Fatalf("esperado fallo exit 17 con firma ML-DSA-44 alterada, obtuvo %d %v", badExit, badErr)
 	}
 }

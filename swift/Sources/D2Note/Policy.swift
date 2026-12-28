@@ -15,6 +15,7 @@ public struct WitnessPolicy {
 public final class Policy {
     public var logVkeys: [LogVkey] = []
     public var witnesses: [WitnessPolicy] = []
+    public var receiptKeys: [[UInt8]] = []
 
     public init() {}
 
@@ -28,6 +29,22 @@ public final class Policy {
 
     public func witnessPublicKey(_ wid: String) -> [UInt8]? {
         witnesses.first { $0.name == wid }?.publicKey
+    }
+
+    public func trustedReceiptKeys() -> [[UInt8]] {
+        var out: [[UInt8]] = []
+        var seen: Set<String> = []
+        func add(_ pk: [UInt8]) {
+            guard pk.count == 32, !D2NoteCrypto.isZeroKey(pk) else { return }
+            let hex = D2NoteCrypto.bytesToHex(pk)
+            guard !seen.contains(hex) else { return }
+            seen.insert(hex)
+            out.append(pk)
+        }
+        for k in receiptKeys { add(k) }
+        for lg in logVkeys { add(lg.publicKey) }
+        for w in witnesses { add(w.publicKey) }
+        return out
     }
 
     public static func parseJSON(_ data: Data) throws -> Policy {
@@ -87,6 +104,15 @@ public final class Policy {
                 }
                 seenKeys.insert(pkHex)
                 p.witnesses.append(WitnessPolicy(name: name, operatorId: op, publicKey: pk))
+            }
+        }
+        if let rks = obj["receipt_keys"] as? [String] {
+            for raw in rks {
+                let pk = try D2NoteCrypto.decodePublicKey32(raw)
+                guard !D2NoteCrypto.isZeroKey(pk) else {
+                    throw D2NoteError.message("invalid receipt_keys entry: zero key")
+                }
+                p.receiptKeys.append(pk)
             }
         }
         return p

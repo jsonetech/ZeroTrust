@@ -73,4 +73,125 @@ final class EvidencePackTests: XCTestCase {
         XCTAssertFalse(verdict.ok)
         XCTAssertGreaterThanOrEqual(verdict.errors.count, 4)
     }
+
+    func testStrictRequiresTrustKeysExit18() throws {
+        let json = """
+        {
+          "manifest": {
+            "schemaVersion": "1.0",
+            "system": {
+              "systemId": "sys-credit-01",
+              "version": "1.0.0",
+              "name": "Credit Scorer",
+              "role": "provider",
+              "riskTier": "high_risk_annex_iii",
+              "retentionClass": "ten_years",
+              "blockedDeploy": false
+            },
+            "retention": {
+              "systemId": "sys-credit-01",
+              "retentionClass": "ten_years",
+              "minRetainUntilUnix": 2100000000,
+              "updatedAtUnix": 1766680000
+            },
+            "envelopes": [],
+            "testReports": [],
+            "complianceArticles": [ "EP-INVENTORY" ],
+            "retentionSealReceiptId": "r-seal-1",
+            "exportedAtUnix": 1766680000
+          }
+        }
+        """.data(using: .utf8)!
+        let pd = try EvidencePack.parseDocument(json)
+        let manifestCanon = try JSONSerialization.data(withJSONObject: pd.manifest)
+        let sr = EvidencePack.verifyRetentionSeal(pd.manifest, nil, [UInt8](manifestCanon), [])
+        XCTAssertEqual(sr.code, 18)
+        XCTAssertNotNil(sr.error)
+    }
+
+    func testStrictAllowUnverifiedUnverified() throws {
+        let json = """
+        {
+          "manifest": {
+            "schemaVersion": "1.0",
+            "system": {
+              "systemId": "sys-credit-01",
+              "version": "1.0.0",
+              "name": "Credit Scorer",
+              "role": "provider",
+              "riskTier": "high_risk_annex_iii",
+              "retentionClass": "ten_years",
+              "blockedDeploy": false
+            },
+            "retention": {
+              "systemId": "sys-credit-01",
+              "retentionClass": "ten_years",
+              "minRetainUntilUnix": 2100000000,
+              "updatedAtUnix": 1766680000
+            },
+            "envelopes": [],
+            "testReports": [],
+            "complianceArticles": [ "EP-INVENTORY" ],
+            "retentionSealReceiptId": "r-seal-1",
+            "exportedAtUnix": 1766680000
+          }
+        }
+        """.data(using: .utf8)!
+        let pd = try EvidencePack.parseDocument(json)
+        let manifestCanon = try JSONSerialization.data(withJSONObject: pd.manifest)
+        let v = EvidencePack.verifyEvidencePackStrict(pd.manifest, nil, [UInt8](manifestCanon), [], true)
+        XCTAssertFalse(v.ok)
+        XCTAssertEqual(v.status, "UNVERIFIED")
+        XCTAssertEqual(v.exitCode, 18)
+    }
+
+    func testStrictFabricatedSealExit10() throws {
+        let json = """
+        {
+          "manifest": {
+            "schemaVersion": "1.0",
+            "system": {
+              "systemId": "sys-credit-01",
+              "version": "1.0.0",
+              "name": "Credit Scorer",
+              "role": "provider",
+              "riskTier": "high_risk_annex_iii",
+              "retentionClass": "ten_years",
+              "blockedDeploy": false
+            },
+            "retention": {
+              "systemId": "sys-credit-01",
+              "retentionClass": "ten_years",
+              "minRetainUntilUnix": 2100000000,
+              "updatedAtUnix": 1766680000
+            },
+            "envelopes": [],
+            "testReports": [],
+            "complianceArticles": [ "EP-INVENTORY" ],
+            "retentionSealReceiptId": "r-seal-1",
+            "exportedAtUnix": 1766680000
+          },
+          "retentionSeal": {
+            "alg": "Ed25519",
+            "kid": "0000000000000000",
+            "payloadSha256": "\(String(repeating: "00", count: 32))",
+            "publicKeyHex": "\(String(repeating: "00", count: 32))",
+            "signatureHex": "\(String(repeating: "00", count: 64))"
+          }
+        }
+        """.data(using: .utf8)!
+        let pd = try EvidencePack.parseDocument(json)
+        let manifestCanon = try JSONSerialization.data(withJSONObject: pd.manifest)
+        let seal: [String: Any] = [
+            "receiptId": "r-seal-1",
+            "alg": "Ed25519",
+            "kid": "0000000000000000",
+            "payloadSha256": String(repeating: "00", count: 32),
+            "publicKeyHex": String(repeating: "00", count: 32),
+            "signatureHex": String(repeating: "00", count: 64)
+        ]
+        // No trust keys -> policy 18 first
+        let sr = EvidencePack.verifyRetentionSeal(pd.manifest, seal, [UInt8](manifestCanon), [])
+        XCTAssertEqual(sr.code, 18)
+    }
 }

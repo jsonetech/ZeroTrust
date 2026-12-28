@@ -9,24 +9,71 @@ let args = Array(CommandLine.arguments.dropFirst())
 if args.first == "--evidence-pack" {
     let rest = Array(args.dropFirst())
     let jsonOut = rest.contains("--json")
-    let files = rest.filter { $0 != "--json" }
-    guard files.count == 1 else {
-        FileHandle.standardError.write(Data("usage: verify-d2 --evidence-pack <manifest.json> [--json]\n".utf8))
+    let allowUnverified = rest.contains("--allow-unverified")
+    var policyFile: String? = nil
+    var trustKeysDir: String? = nil
+    var path: String? = nil
+    var i = 0
+    while i < rest.count {
+        let arg = rest[i]
+        if arg == "--policy", i + 1 < rest.count { i += 1; policyFile = rest[i] }
+        else if arg == "--trust-keys", i + 1 < rest.count { i += 1; trustKeysDir = rest[i] }
+        else if arg != "--json" && arg != "--allow-unverified" && !arg.hasPrefix("-") {
+            path = (path == nil) ? arg : path
+        }
+        i += 1
+    }
+    guard let p = path else {
+        FileHandle.standardError.write(Data("usage: verify-d2 --evidence-pack <pack-dir|manifest.json> [--policy <file>] [--trust-keys <dir>] [--allow-unverified] [--json]\n".utf8))
         exit(Int32(D2NoteQuorum.exitUsage))
     }
     let data: Data
-    do { data = try Data(contentsOf: URL(fileURLWithPath: files[0])) }
-    catch {
+    do { data = try Data(contentsOf: URL(fileURLWithPath: p)) } catch {
         FileHandle.standardError.write(Data("FAIL: read manifest: \(error.localizedDescription)\n".utf8))
         exit(Int32(D2NoteQuorum.exitRead))
     }
-    let manifest: [String: Any]
-    do { manifest = try EvidencePack.parse(data) }
-    catch {
+    let pd: EvidencePack.ParsedDocument
+    do { pd = try EvidencePack.parseDocument(data) } catch {
         FileHandle.standardError.write(Data("FAIL: \(error.localizedDescription)\n".utf8))
         exit(Int32(D2NoteQuorum.exitFormat))
     }
-    let v = EvidencePack.verify(manifest)
+    var policy: Policy?
+    if let policyFile {
+        do {
+            let polData = try Data(contentsOf: URL(fileURLWithPath: policyFile))
+            policy = try Policy.parseJSON(data: polData)
+        } catch {
+            FileHandle.standardError.write(Data("FAIL: policy invalid: \(error.localizedDescription)\n".utf8))
+            exit(Int32(D2NoteQuorum.exitFormat))
+        }
+    }
+    if let trustKeysDir {
+        do {
+            let keys = try Policy.readWitnessKeysDir(trustKeysDir)
+            policy = Policy.mergeWitnessKeys(policy, keys)
+        } catch {
+            FileHandle.standardError.write(Data("FAIL: trust-keys/ not readable: \(error.localizedDescription)\n".utf8))
+            exit(Int32(D2NoteQuorum.exitRead))
+        }
+    }
+    let trustedKeys = policy?.trustedReceiptKeys() ?? []
+    let fm = FileManager.default
+    let isDir = fm.fileExists(atPath: p) && (try? URL(fileURLWithPath: p).resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+    if isDir {
+        for name in ["manifest.json", "evidence-pack.json"] {
+            let cand = (p as NSString).appendingPathComponent(name)
+            if fm.fileExists(atPath: cand), let d = try? Data(contentsOf: URL(fileURLWithPath: cand)) {
+                if let reparsed = try? EvidencePack.parseDocument(d) { pd = reparsed }
+                break
+            }
+        }
+        let sealCand = (p as NSString).appendingPathComponent("retentionSeal.json")
+        if fm.fileExists(atPath: sealCand), let d = try? Data(contentsOf: URL(fileURLWithPath: sealCand)),
+           let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+            pd = EvidencePack.ParsedDocument(manifest: pd.manifest, seal: obj, manifestCanon: pd.manifestCanon)
+        }
+    }
+    let v = EvidencePack.verifyEvidencePackStrict(pd.manifest, pd.seal, pd.manifestCanon, trustedKeys, allowUnverified)
     if jsonOut {
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -38,7 +85,7 @@ if args.first == "--evidence-pack" {
     } else {
         FileHandle.standardError.write(Data("FAIL: \(v.errors.joined(separator: "; "))\n".utf8))
     }
-    exit(v.ok ? 0 : Int32(D2NoteQuorum.exitFormat))
+    exit(v.ok ? 0 : Int32(v.exitCode))
 }
 if args.isEmpty {
     FileHandle.standardError.write(Data("FAIL: usage: verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>] [--json] | verify-d2 --note <file> [--witness-keys <dir>] [--policy <file>] [--json]\n".utf8))
@@ -48,8 +95,10 @@ if args.isEmpty {
 var bundleDir: String?
 var noteFile: String?
 var witnessKeysDir: String?
+var trustKeysDir: String?
 var policyFile: String?
 var jsonOutput = false
+var allowUnverified = false
 
 var i = 0
 while i < args.count {
@@ -73,6 +122,14 @@ while i < args.count {
             exit(Int32(D2NoteQuorum.exitUsage))
         }
         i += 1; witnessKeysDir = args[i]
+    } else if arg == "--trust-keys" {
+        guard i + 1 < args.count else {
+            FileHandle.standardError.write(Data("FAIL: --trust-keys requires a directory path\n".utf8))
+            exit(Int32(D2NoteQuorum.exitUsage))
+        }
+        i += 1; trustKeysDir = args[i]
+    } else if arg == "--allow-unverified" {
+        allowUnverified = true
     } else if arg == "--json" {
         jsonOutput = true
     } else if arg.hasPrefix("-") {
@@ -181,7 +238,7 @@ if let rootBin, let ts = treeSizeJson, let li = leafIndexJson, let bDir = bundle
     if li >= ts {
         emit(failVerdict(D2NoteQuorum.exitFormat, "checkpoint.json leaf_index \(li) must be less than tree_size \(ts)"))
     }
-    let check = D2NoteBundle.verifyBundleArtifacts(bundleDir: bDir, leafIndex: li, treeSize: ts, root: note.root)
+    let check = D2NoteBundle.verifyBundleArtifacts(bundleDir: bDir, leafIndex: li, treeSize: ts, root: note.root, trustedKeys: policy?.trustedReceiptKeys() ?? [])
     if let err = check.error {
         emit(failVerdict(check.exitCode, err))
     }
@@ -198,6 +255,15 @@ if let witnessKeysDir {
         emit(failVerdict(D2NoteQuorum.exitRead, "witness-keys/ not readable: \(error.localizedDescription)"))
     }
 }
+if let trustKeysDir {
+    do {
+        let keys = try Policy.readWitnessKeysDir(trustKeysDir)
+        policy = Policy.mergeWitnessKeys(policy, keys)
+        keysProvided = true
+    } catch {
+        emit(failVerdict(D2NoteQuorum.exitRead, "trust-keys/ not readable: \(error.localizedDescription)"))
+    }
+}
 
 let lines = D2NoteParser.splitNoteLines(noteText)
 let sigLines = lines.count > 3 ? Array(lines[3...]) : []
@@ -207,7 +273,7 @@ do {
     emit(failVerdict(D2NoteQuorum.classifyError(error.localizedDescription), error.localizedDescription))
 }
 
-let verdict = D2NoteQuorum.verify(note: note, policy: policy, logSignatureVerified: note.logSignatureVerified, keysProvided: keysProvided)
+let verdict = D2NoteQuorum.verify(note: note, policy: policy, logSignatureVerified: note.logSignatureVerified, keysProvided: keysProvided, allowUnverified: allowUnverified)
 if let bundleRes {
     emit(VerdictOutput(
         ok: verdict.ok, status: verdict.status, exit_code: verdict.exit_code,

@@ -22,6 +22,7 @@ int d2note_verify_bundle_artifacts(
     const char *bundle_dir,
     uint64_t leaf_index, uint64_t tree_size,
     const uint8_t expected_root[32],
+    const uint8_t **trusted_keys, size_t trusted_keys_len,
     d2note_bundle_result_t *out,
     char *err, size_t err_cap
 );

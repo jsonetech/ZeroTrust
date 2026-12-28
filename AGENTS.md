@@ -4,28 +4,53 @@ Repositorio independiente de NexusZT que implementa verificadores offline de not
 
 ## Comandos principales
 
-- **Go (Windows):** `go vet ./... && go test -v ./...`
+- **Go (Windows):** `go build ./... && go vet ./... && go test -v ./...`
 - **TypeScript (Windows, Node 26.15.1):** `cd typescript && npm run build && npm test`
 - **Python (Windows, Python 3.15):** `cd python && python -m pytest -v`
 - **C# (Windows, .NET 11):** `cd csharp && dotnet test D2Note.Verify.Tests.csproj`
 - **Java (Kali WSL2, OpenJDK 21):** `cd java && mvn test -B`
 - **C (Kali WSL2, CMake + Ninja + liboqs 0.12.0):** `cmake -S c -B /tmp/d2note-c-build -GNinja && cmake --build /tmp/d2note-c-build && ctest --test-dir /tmp/d2note-c-build --output-on-failure`
 - **Swift (Kali WSL2, Swift 6.4.4 + liboqs 0.12.0):** `cd swift && PKG_CONFIG_PATH=/usr/local/lib/pkgconfig /opt/swift-6.4.4/usr/bin/swift test --scratch-path /tmp/d2note-swift-build-644`
-- **Cross-check e2e:** `python tools/verify-all-clients.py windows` y en WSL2 `python3 tools/verify-all-clients.py wsl`
+
+> Nota: el cross-check `tools/verify-all-clients.py` no existe en este repositorio. Cada lenguaje se valida con su propia suite de tests. Go está verificado en Windows (build/vet/test verdes en `f7471bc`).
 
 ## Contrato CLI unificado
 
-`verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>] [--json]`  
-`verify-d2 --note <file> [--witness-keys <dir>] [--policy <file>] [--json]`
+`verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>] [--allow-unverified] [--json]`  
+`verify-d2 --note <file> [--witness-keys <dir>] [--policy <file>] [--allow-unverified] [--json]`
 
-Códigos de salida:
-- `0` = `OK` o `WARNING` (sin claves provistas)
+`verify-evidence-pack --manifest <file> [--policy <file> | --trust-keys <dir>] [--allow-unverified] [--json]`
+
+Lee del bundle:
+- `checkpoint.json` — campos `root` (64 hex minúsculas), `tree_size`, `leaf_index`
+- `root.bin` — exactamente 32 bytes
+- `checkpoint.note` — cuerpo canónico + líneas de firma (prefijo em-dash U+2014)
+
+`[witness-keys-dir]` lee solo archivos `.hex` (nombre de archivo = witness_id, contenido = clave pública hex de 64 chars). Los no-`.hex` o inválidos se ignoran.
+
+`--policy <file>` carga anclas de confianza JSON: `logs` (origin, `key_id` 4 bytes hex, `public_key` hex/base64), `witnesses` (name, operator, `vkey` hex/base64) y `receipt_keys` (hex/base64). Ver `internal/d2note/note.go`, type `policyJSON`.
+
+Salida de error en stderr con prefijo `FAIL:`. Códigos de salida:
+- `0` = `OK` (verificado exitosamente)
 - `2` = error de argumentos CLI
 - `3` = error de lectura de archivo/directorio
 - `4` = error de formato (`checkpoint.note`, `checkpoint.json`, `root.bin`, base64 no canónico)
-- `10` = error criptográfico o de integridad (`log signature invalid`, `root differs`)
-- `17` = quórum insuficiente, mismo operador, fail-open con claves provistas, o legacy `nexus-zt.tlog/v1/`
-- `18` = política incumplida (`LogVkey` declarado pero falta firma de log)
+- `10` = error criptográfico o de integridad (`log signature invalid`, `root differs`, sello de retención inválido)
+- `17` = quórum insuficiente, mismo operador, fail-open con claves provistas, o sin claves de confianza (legacy `nexus-zt.tlog/v1/` también cae aquí)
+- `18` = política incumplida (`LogVkey` declarado pero falta firma de log; `retentionSeal` no confiable por política)
+
+Estado `UNVERIFIED`: cuando no hay claves de confianza y se pasa `--allow-unverified`, el resultado es `UNVERIFIED` con salida ≠ 0 (nunca `OK`/0 sin claves de confianza).
+
+## Estructura
+
+- `cmd/verify-d2/main.go` — punto de entrada CLI (package `main`)
+- `cmd/verify-evidence-pack/main.go` — verificación de Evidence Pack con sello de retención Ed25519
+- `internal/d2note/` — librería de parsing y verificación (package `d2note`)
+  - `note.go` — parseo de nota D2, cuerpo canónico, firmas, CRLF→LF, `CargarPolicy`, `TrustedReceiptKeys`, `MergeWitnessKeysIntoPolicy`
+  - `crypto.go` — `DerivarKeyID`, `DecodificarPayload`, `VerificarEd25519`, `TipoDePayload`, `EmDash`, `ValidarWitnessID`, `ClavePublicaDesdeHex`
+  - `verify.go` — quórum 2-of-3 (`VerificarQuorum`), `VerificarRootContraJSON`, `LeafIndexValido`
+  - `evidence_pack.go` — `VerifyEvidencePackStrict`, `VerifyRetentionSeal`, `ParseEvidencePackDocument`
+  - `note_test.go` — tests con `testing` estándar y `t.TempDir()` para bundles
 
 ## Convenciones técnicas
 
@@ -33,3 +58,7 @@ Códigos de salida:
 - **Mensaje firmado:** `<origin>\n<tree_size>\n<root_b64>\n` (normalizando CRLF→LF).
 - **Vectores compartidos:** generados con `go run ./tools/gen-vectors` en `testdata/vectors/manifest.json`.
 - **`.atl/`** es infraestructura de OpenCode, no parte del proyecto.
+- Módulo Go: `github.com/jsonetech/ZeroTrust/cliente-verificador-go-d2-c2sp`, Go 1.27, solo stdlib.
+- Sin CI ni pre-commit configurados. README.md tiene instrucciones de uso.
+- Especificación: `docs/especificacion-cliente-verificador-go-d2-c2sp.md`.
+- Tareas ODD: `odd/tasks/cliente-verificador-go-d2-c2sp.md`.

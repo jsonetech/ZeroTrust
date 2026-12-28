@@ -21,6 +21,7 @@ public sealed class Policy
 {
     public List<LogVkey> LogVkeys { get; } = [];
     public List<WitnessPolicy> Witnesses { get; } = [];
+    public List<byte[]> ReceiptKeys { get; } = [];
 
     public LogVkey? LogVkeyForOrigin(string origin) =>
         LogVkeys.FirstOrDefault(l => l.Origin == origin);
@@ -30,6 +31,23 @@ public sealed class Policy
 
     public byte[]? WitnessPublicKey(string wid) =>
         Witnesses.FirstOrDefault(w => w.Name == wid)?.PublicKey;
+
+    public byte[][] TrustedReceiptKeys()
+    {
+        var outList = new List<byte[]>();
+        var seen = new HashSet<string>();
+        void Add(byte[] pk)
+        {
+            if (pk.Length != 32 || Crypto.IsZeroKey(pk)) return;
+            var hex = Crypto.BytesToHex(pk);
+            if (!seen.Add(hex)) return;
+            outList.Add(pk);
+        }
+        foreach (var k in ReceiptKeys) Add(k);
+        foreach (var lg in LogVkeys) Add(lg.PublicKey);
+        foreach (var w in Witnesses) Add(w.PublicKey);
+        return outList.ToArray();
+    }
 }
 
 internal sealed class PolicyJson
@@ -42,6 +60,9 @@ internal sealed class PolicyJson
 
     [JsonPropertyName("witnesses")]
     public List<WitnessEntryJson>? Witnesses { get; set; }
+
+    [JsonPropertyName("receipt_keys")]
+    public List<string>? ReceiptKeys { get; set; }
 }
 
 internal sealed class LogEntryJson
@@ -108,6 +129,14 @@ public static class PolicyLoader
             if (!seenKeys.Add(Crypto.BytesToHex(pk)))
                 throw new FormatException($"duplicate witness public key for {w.Name}");
             p.Witnesses.Add(new WitnessPolicy { Name = w.Name, Operator = w.Operator, PublicKey = pk });
+        }
+
+        foreach (var entry in pj.ReceiptKeys ?? [])
+        {
+            var pk = Crypto.DecodePublicKey32(entry);
+            if (Crypto.IsZeroKey(pk))
+                throw new FormatException($"invalid receipt_keys entry: zero key");
+            p.ReceiptKeys.Add(pk);
         }
 
         return p;

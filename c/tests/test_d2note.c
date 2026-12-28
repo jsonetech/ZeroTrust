@@ -150,7 +150,11 @@ int main(int argc, char **argv) {
             continue;
         }
 
-        d2note_verdict_t v = d2note_verify_quorum(note, policy, note->log_signature_verified, keys_provided);
+        bool allow_unverified = false;
+        const jm_value_t *auv = jm_obj_get(tc, "allow_unverified");
+        if (auv && auv->type == JM_BOOL) allow_unverified = auv->bool_val;
+
+        d2note_verdict_t v = d2note_verify_quorum(note, policy, note->log_signature_verified, keys_provided, allow_unverified);
         if (v.ok == expect_ok && strcmp(v.status, expect_status) == 0 && v.exit_code == expect_exit) {
             printf("PASS: %s\n", id);
             passed++;

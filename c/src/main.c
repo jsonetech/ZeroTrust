@@ -104,15 +104,17 @@ static void print_verdict(const d2note_verdict_t *v, bool json_out, const d2note
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "FAIL: usage: verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>] [--json] | verify-d2 --note <file> [--witness-keys <dir>] [--policy <file>] [--json]\n");
+        fprintf(stderr, "FAIL: usage: verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>] [--trust-keys <dir>] [--allow-unverified] [--json] | verify-d2 --note <file> [--witness-keys <dir>] [--policy <file>] [--trust-keys <dir>] [--allow-unverified] [--json]\n");
         return D2NOTE_EXIT_USAGE;
     }
 
     const char *bundle_dir = NULL;
     const char *note_file = NULL;
     const char *witness_keys_dir = NULL;
+    const char *trust_keys_dir = NULL;
     const char *policy_file = NULL;
     bool json_out = false;
+    bool allow_unverified = false;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "verify") == 0) continue;
@@ -125,6 +127,11 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--witness-keys") == 0) {
             if (i + 1 >= argc) { fprintf(stderr, "FAIL: --witness-keys requires a directory path\n"); return D2NOTE_EXIT_USAGE; }
             witness_keys_dir = argv[++i];
+        } else if (strcmp(argv[i], "--trust-keys") == 0) {
+            if (i + 1 >= argc) { fprintf(stderr, "FAIL: --trust-keys requires a directory path\n"); return D2NOTE_EXIT_USAGE; }
+            trust_keys_dir = argv[++i];
+        } else if (strcmp(argv[i], "--allow-unverified") == 0) {
+            allow_unverified = true;
         } else if (strcmp(argv[i], "--json") == 0) {
             json_out = true;
         } else if (argv[i][0] == '-') {
@@ -238,6 +245,15 @@ int main(int argc, char **argv) {
         }
         keys_provided = true;
     }
+    if (trust_keys_dir) {
+        if (!d2note_policy_merge_witness_dir(&policy, trust_keys_dir, err, sizeof(err))) {
+            free(note_text);
+            d2note_policy_free(policy);
+            fprintf(stderr, "FAIL: %s\n", err);
+            return D2NOTE_EXIT_READ;
+        }
+        keys_provided = true;
+    }
 
     d2note_note_t *note = NULL;
     if (!d2note_parse_and_process(note_text, note_len, policy, &note, err, sizeof(err))) {
@@ -286,7 +302,10 @@ int main(int argc, char **argv) {
             d2note_policy_free(policy);
             return v.exit_code;
         }
-        int b_code = d2note_verify_bundle_artifacts(bundle_dir, leaf_index_json, tree_size_json, note->root, &bundle_res, err, sizeof(err));
+        size_t nkeys = 0;
+        const uint8_t **tkeys = policy ? d2note_policy_trusted_receipt_keys(policy, &nkeys) : NULL;
+        int b_code = d2note_verify_bundle_artifacts(bundle_dir, leaf_index_json, tree_size_json, note->root, tkeys, nkeys, &bundle_res, err, sizeof(err));
+        free((void *)tkeys);
         if (b_code != 0) {
             d2note_verdict_t v = { .ok = false, .status = "FAIL", .exit_code = b_code };
             snprintf(v.message, sizeof(v.message), "%s", err);
@@ -298,7 +317,7 @@ int main(int argc, char **argv) {
         bundle_ptr = &bundle_res;
     }
 
-    d2note_verdict_t verdict = d2note_verify_quorum(note, policy, note->log_signature_verified, keys_provided);
+    d2note_verdict_t verdict = d2note_verify_quorum(note, policy, note->log_signature_verified, keys_provided, allow_unverified);
     print_verdict(&verdict, json_out, note, bundle_ptr);
     d2note_note_free(note);
     d2note_policy_free(policy);

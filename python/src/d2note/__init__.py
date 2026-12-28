@@ -50,6 +50,12 @@ from .quorum import (
     verify_quorum,
     verify_root_against_json,
 )
+from .evidence_pack import (
+    RECEIPT_V12_DOMAIN,
+    parse_evidence_pack_document,
+    verify_evidence_pack_strict,
+    verify_retention_seal,
+)
 
 __all__ = [
     "CheckpointNote",
@@ -96,4 +102,8 @@ __all__ = [
     "verify_mldsa44",
     "verify_quorum",
     "verify_root_against_json",
+    "verify_evidence_pack_strict",
+    "verify_retention_seal",
+    "parse_evidence_pack_document",
+    "RECEIPT_V12_DOMAIN",
 ]
