@@ -103,6 +103,15 @@ public enum EvidencePack {
         public let manifest: [String: Any]
         public let seal: [String: Any]?
         public let manifestCanon: [UInt8]
+
+        /// Explicit public init: the synthesized memberwise initializer is
+        /// internal, so callers in other modules (D2NoteCLI, the MCP server)
+        /// cannot construct a ParsedDocument without this.
+        public init(manifest: [String: Any], seal: [String: Any]?, manifestCanon: [UInt8]) {
+            self.manifest = manifest
+            self.seal = seal
+            self.manifestCanon = manifestCanon
+        }
     }
 
     public static func parseDocument(_ raw: Data) throws -> ParsedDocument {
@@ -143,7 +152,7 @@ public enum EvidencePack {
         return 0
     }
 
-    public static func verifyShape(_ manifest: [String: Any]) -> (ok: Bool, warnings: [String], errors: [String]) {
+    public static func verifyShape(_ manifest: [String: Any]) -> (ok: Bool, warnings: [String], errors: [String], outOfEnvelope: Int) {
         var errors: [String] = []
         var warnings: [String] = []
 
@@ -252,11 +261,11 @@ public enum EvidencePack {
             }
         }
 
-        return (errors.isEmpty, warnings, errors)
+        return (errors.isEmpty, warnings, errors, outOfEnvelopeCount)
     }
 
     public static func verify(_ manifest: [String: Any]) -> EvidencePackVerdict {
-        let (ok, warnings, errors) = verifyShape(manifest)
+        let (ok, warnings, errors, outOfEnvelope) = verifyShape(manifest)
         let system = (manifest["system"] as? [String: Any]) ?? [:]
         let retention = (manifest["retention"] as? [String: Any]) ?? [:]
         return EvidencePackVerdict(
@@ -267,7 +276,7 @@ public enum EvidencePack {
             complianceCount: (manifest["complianceArticles"] as? [Any])?.count ?? 0,
             envelopeCount: (manifest["envelopes"] as? [Any])?.count ?? 0,
             testReportCount: (manifest["testReports"] as? [Any])?.count ?? 0,
-            outOfEnvelopeCount: 0,
+            outOfEnvelopeCount: outOfEnvelope,
             retentionSealReceiptId: str(manifest, "retentionSealReceiptId"),
             warnings: warnings,
             errors: errors
@@ -343,7 +352,7 @@ public enum EvidencePack {
     // ------------------------------------------------------------------
 
     public static func verifyEvidencePackStrict(_ manifest: [String: Any], _ seal: [String: Any]?, _ manifestCanon: [UInt8], _ trustedKeys: [[UInt8]], _ allowUnverified: Bool) -> EvidencePackVerdict {
-        let (shapeOk, warnings, shapeErrors) = verifyShape(manifest)
+        let (shapeOk, warnings, shapeErrors, outOfEnvelope) = verifyShape(manifest)
         let system = (manifest["system"] as? [String: Any]) ?? [:]
         let retention = (manifest["retention"] as? [String: Any]) ?? [:]
         let articles = (manifest["complianceArticles"] as? [Any]) ?? []
@@ -388,7 +397,7 @@ public enum EvidencePack {
             complianceCount: articles.count,
             envelopeCount: envelopes.count,
             testReportCount: reports.count,
-            outOfEnvelopeCount: 0,
+            outOfEnvelopeCount: outOfEnvelope,
             retentionSealReceiptId: sealId,
             warnings: warnings,
             errors: errors

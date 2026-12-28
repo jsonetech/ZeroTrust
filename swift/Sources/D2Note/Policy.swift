@@ -4,12 +4,28 @@ public struct LogVkey {
     public let origin: String
     public let keyId: [UInt8]
     public let publicKey: [UInt8]
+
+    /// Explicit public init: the synthesized memberwise initializer is
+    /// internal, so callers in other modules cannot construct one.
+    public init(origin: String, keyId: [UInt8], publicKey: [UInt8]) {
+        self.origin = origin
+        self.keyId = keyId
+        self.publicKey = publicKey
+    }
 }
 
 public struct WitnessPolicy {
     public let name: String
     public let operatorId: String
     public let publicKey: [UInt8]
+
+    /// Explicit public init: the synthesized memberwise initializer is
+    /// internal, so callers in other modules cannot construct one.
+    public init(name: String, operatorId: String, publicKey: [UInt8]) {
+        self.name = name
+        self.operatorId = operatorId
+        self.publicKey = publicKey
+    }
 }
 
 public final class Policy {

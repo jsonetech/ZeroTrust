@@ -32,7 +32,7 @@ if args.first == "--evidence-pack" {
         FileHandle.standardError.write(Data("FAIL: read manifest: \(error.localizedDescription)\n".utf8))
         exit(Int32(D2NoteQuorum.exitRead))
     }
-    let pd: EvidencePack.ParsedDocument
+    var pd: EvidencePack.ParsedDocument
     do { pd = try EvidencePack.parseDocument(data) } catch {
         FileHandle.standardError.write(Data("FAIL: \(error.localizedDescription)\n".utf8))
         exit(Int32(D2NoteQuorum.exitFormat))
@@ -41,7 +41,7 @@ if args.first == "--evidence-pack" {
     if let policyFile {
         do {
             let polData = try Data(contentsOf: URL(fileURLWithPath: policyFile))
-            policy = try Policy.parseJSON(data: polData)
+            policy = try Policy.parseJSON(polData)
         } catch {
             FileHandle.standardError.write(Data("FAIL: policy invalid: \(error.localizedDescription)\n".utf8))
             exit(Int32(D2NoteQuorum.exitFormat))
