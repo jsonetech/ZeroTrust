@@ -109,7 +109,7 @@ public final class EvidencePack {
     // ------------------------------------------------------------------
 
     /** Parses the envelope, returning (manifest JsonNode, seal JsonNode or null, manifest canonical bytes). */
-    static ParsedDocument parseDocument(byte[] raw) throws IOException {
+    public static ParsedDocument parseDocument(byte[] raw) throws IOException {
         JsonNode root = MAPPER.readTree(raw);
         if (root == null || !root.isObject()) {
             throw new IllegalArgumentException("evidence pack JSON must be an object");
@@ -133,7 +133,7 @@ public final class EvidencePack {
         return parseDocument(raw).manifest();
     }
 
-    record ParsedDocument(JsonNode manifest, JsonNode seal, byte[] manifestCanon) {}
+    public record ParsedDocument(JsonNode manifest, JsonNode seal, byte[] manifestCanon) {}
 
     // ------------------------------------------------------------------
     // Shape validation (fail-closed).
@@ -285,11 +285,7 @@ public final class EvidencePack {
     // ------------------------------------------------------------------
 
     /** Returns (exitCode, errorOrNull): 18 trust/policy, 10 crypto, 0 success. */
-    static int[] verifyRetentionSeal(JsonNode manifest, JsonNode seal, byte[] manifestCanon, byte[][] trustedKeys) {
-        if (trustedKeys == null || trustedKeys.length == 0) {
-            return new int[]{18, 0}; // code=18, error carried by convention below
-        }
-        // We return errors via a small holder; use negative code to signal "message needed".
+    static SealResult verifyRetentionSeal(JsonNode manifest, JsonNode seal, byte[] manifestCanon, byte[][] trustedKeys) {
         return verifyRetentionSeal0(manifest, seal, manifestCanon, trustedKeys);
     }
 
