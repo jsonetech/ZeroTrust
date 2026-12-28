@@ -12,7 +12,7 @@ export const EXIT_POLICY = 18;
 
 export interface VerdictOutput {
   ok: boolean;
-  status: "OK" | "WARNING" | "FAIL";
+  status: "OK" | "WARNING" | "UNVERIFIED" | "FAIL";
   exit_code: number;
   origin?: string;
   tree_size?: number;
@@ -54,7 +54,8 @@ export function verifyQuorum(
   note: CheckpointNote,
   policy: Policy | undefined,
   logSignatureVerified: boolean,
-  keysProvided: boolean
+  keysProvided: boolean,
+  allowUnverified = false
 ): VerdictOutput {
   const cosigs = note.distinctCosignatures();
   const verified = note.verifiedCosignatures();
@@ -107,18 +108,21 @@ export function verifyQuorum(
   }
 
   if (cosigs >= 2 && verified === 0) {
-    return {
-      ok: true,
-      status: "WARNING",
-      exit_code: EXIT_OK,
+    const common = {
+      ok: false,
+      exit_code: EXIT_QUORUM,
       origin: note.origin,
       tree_size: Number(note.treeSize),
       root: rootHex,
       cosignatures: cosigs,
       verified,
       log_verified: logSignatureVerified,
-      message: `WARNING: witness-keys absent: ${cosigs} cosignatures present, none verified`,
+      message: `witness-keys absent: ${cosigs} cosignatures present, none verified`,
     };
+    if (allowUnverified) {
+      return { ...common, status: "UNVERIFIED" };
+    }
+    return { ...common, status: "FAIL", message: `FAIL: ${common.message}` };
   }
 
   if (cosigs >= 2 && verified >= 1 && verified < 2) {

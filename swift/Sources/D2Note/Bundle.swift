@@ -97,7 +97,8 @@ public enum D2NoteBundle {
         bundleDir: String,
         leafIndex: UInt64,
         treeSize: UInt64,
-        root: [UInt8]
+        root: [UInt8],
+        trustedKeys: [[UInt8]] = []
     ) -> (result: BundleVerification?, exitCode: Int, error: String?) {
         let fm = FileManager.default
         let envPath = (bundleDir as NSString).appendingPathComponent("receipt.envelope.json")
@@ -145,6 +146,12 @@ public enum D2NoteBundle {
             }
             guard let pubKey = try? D2NoteCrypto.decodeHex(pubHex), pubKey.count == 32, !D2NoteCrypto.isZeroKey(pubKey) else {
                 return (nil, D2NoteQuorum.exitCrypto, "receipt.envelope.json publicKeyHex is invalid or all-zero")
+            }
+            guard !trustedKeys.isEmpty else {
+                return (nil, D2NoteQuorum.exitPolicy, "receipt.envelope.json publicKeyHex cannot be verified: no trust keys provided (--policy receipt_keys/logs or --witness-keys)")
+            }
+            guard trustedKeys.contains(where: { $0 == pubKey }) else {
+                return (nil, D2NoteQuorum.exitPolicy, "receipt.envelope.json publicKeyHex is not trusted by policy or witness-keys")
             }
             let expectedKid = D2NoteCrypto.bytesToHex(Array(sha256(pubKey).prefix(8)))
             guard expectedKid == kid else {

@@ -22,12 +22,15 @@ import {
   verifyQuorum,
   verifyRootAgainstJson,
 } from "./d2note/index.js";
+import { decodePublicKey32 } from "./d2note/crypto.js";
 
 interface CliOptions {
   bundleDir?: string;
   noteFile?: string;
   witnessKeysDir?: string;
+  trustKeysDir?: string;
   policyFile?: string;
+  allowUnverified: boolean;
   jsonOutput: boolean;
 }
 
@@ -48,13 +51,18 @@ function parseArgs(args: string[]): CliOptions {
       "usage: d2note-verify <bundle-dir> [witness-keys-dir] [--policy <file>] [--json] | d2note-verify --note <file> [--witness-keys <dir>] [--policy <file>] [--json]"
     );
   }
-  const opts: CliOptions = { jsonOutput: false };
+  const opts: CliOptions = { jsonOutput: false, allowUnverified: false };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === "verify") continue;
     if (arg === "--policy") {
       if (i + 1 >= args.length) throw new Error("--policy requires a file path");
       opts.policyFile = args[++i];
+    } else if (arg === "--trust-keys") {
+      if (i + 1 >= args.length) throw new Error("--trust-keys requires a directory path");
+      opts.trustKeysDir = args[++i];
+    } else if (arg === "--allow-unverified") {
+      opts.allowUnverified = true;
     } else if (arg === "--note") {
       if (i + 1 >= args.length) throw new Error("--note requires a file path");
       opts.noteFile = args[++i];
@@ -157,6 +165,8 @@ export function run(opts: CliOptions): VerdictOutput {
   let merkleVerified = false;
   let receiptVerified = false;
   let tsaStatus: string | undefined;
+  let keysProvided = false;
+  let trustedKeys: Uint8Array[] = [];
   if (rootBin !== undefined && treeSizeJson !== undefined && leafIndexJson !== undefined) {
     try {
       verifyRootAgainstJson(note, rootBin, treeSizeJson);
@@ -168,7 +178,27 @@ export function run(opts: CliOptions): VerdictOutput {
     } catch (e) {
       return fail(EXIT_FORMAT, (e as Error).message);
     }
-    const bundleCheck = verifyBundleArtifacts(opts.bundleDir!, leafIndexJson, treeSizeJson, note.root);
+    trustedKeys = policy ? [...policy.trustedReceiptKeys()] : [];
+    if (opts.witnessKeysDir) {
+      try {
+        const witnessKeys = readWitnessKeysDir(opts.witnessKeysDir);
+        policy = mergeWitnessKeys(policy, witnessKeys);
+        keysProvided = true;
+        trustedKeys = policy ? [...policy.trustedReceiptKeys()] : [];
+      } catch (e) {
+        return fail(EXIT_READ, `witness-keys/ not readable: ${(e as Error).message}`);
+      }
+    }
+    if (opts.trustKeysDir) {
+      try {
+        trustedKeys = [...trustedKeys, ...readTrustKeysDir(opts.trustKeysDir)];
+      } catch (e) {
+        return fail(EXIT_READ, `trust-keys/ not readable: ${(e as Error).message}`);
+      }
+    }
+    if (policy) keysProvided = true;
+
+    const bundleCheck = verifyBundleArtifacts(opts.bundleDir!, leafIndexJson, treeSizeJson, note.root, trustedKeys);
     if (bundleCheck.error) {
       return fail(bundleCheck.exitCode, bundleCheck.error);
     }
@@ -177,28 +207,16 @@ export function run(opts: CliOptions): VerdictOutput {
     tsaStatus = bundleCheck.result.tsaStatus;
   }
 
-  let keysProvided = false;
-  if (opts.witnessKeysDir) {
-    try {
-      const witnessKeys = readWitnessKeysDir(opts.witnessKeysDir);
-      policy = mergeWitnessKeys(policy, witnessKeys);
-      keysProvided = true;
-    } catch (e) {
-      return fail(EXIT_READ, `witness-keys/ not readable: ${(e as Error).message}`);
-    }
-  }
-  if (policy) keysProvided = true;
-
   const lines = splitNoteLines(noteText);
   const sigLines = lines.length > 3 ? lines.slice(3) : [];
   try {
-    processSignatures(note, sigLines, policy);
+    processSignatures(note, sigLines, policy ?? new Policy());
   } catch (e) {
     const msg = (e as Error).message;
     return fail(classifyError(msg), msg);
   }
 
-  const verdict = verifyQuorum(note, policy, note.logSignatureVerified, keysProvided);
+  const verdict = verifyQuorum(note, policy, note.logSignatureVerified, keysProvided, opts.allowUnverified);
   if (merkleVerified) verdict.merkle_verified = true;
   if (receiptVerified) verdict.receipt_verified = true;
   if (tsaStatus) verdict.tsa_status = tsaStatus;
@@ -224,4 +242,20 @@ if (isMain) {
     console.error(`FAIL: ${out.message}`);
   }
   process.exit(out.exit_code);
+}
+
+function readTrustKeysDir(dir: string): Uint8Array[] {
+  const keys: Uint8Array[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".hex")) continue;
+    const content = fs
+      .readFileSync(path.join(dir, entry.name), "utf-8")
+      .replace(/\r\n/g, "")
+      .replace(/\r/g, "")
+      .replace(/\n/g, "")
+      .trim();
+    if (!content) continue;
+    keys.push(decodePublicKey32(content));
+  }
+  return keys;
 }

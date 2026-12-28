@@ -71,7 +71,7 @@ public static class Quorum
             throw new FormatException($"checkpoint.json leaf_index {leafIndex} must be less than tree_size {treeSize}");
     }
 
-    public static VerdictOutput Verify(CheckpointNote note, Policy? policy, bool logSignatureVerified, bool keysProvided)
+    public static VerdictOutput Verify(CheckpointNote note, Policy? policy, bool logSignatureVerified, bool keysProvided, bool allowUnverified = false)
     {
         var cosigs = note.DistinctCosignatures();
         var verified = note.VerifiedCosignatures();
@@ -130,18 +130,34 @@ public static class Quorum
 
         if (cosigs >= 2 && verified == 0)
         {
+            if (allowUnverified)
+            {
+                return new VerdictOutput
+                {
+                    Ok = false,
+                    Status = "UNVERIFIED",
+                    ExitCode = ExitQuorum,
+                    Origin = note.Origin,
+                    TreeSize = note.TreeSize,
+                    Root = rootHex,
+                    Cosignatures = cosigs,
+                    Verified = verified,
+                    LogVerified = logSignatureVerified,
+                    Message = $"UNVERIFIED: witness-keys absent: {cosigs} cosignatures present, none verified (--allow-unverified)"
+                };
+            }
             return new VerdictOutput
             {
-                Ok = true,
-                Status = "WARNING",
-                ExitCode = ExitOk,
+                Ok = false,
+                Status = "FAIL",
+                ExitCode = ExitQuorum,
                 Origin = note.Origin,
                 TreeSize = note.TreeSize,
                 Root = rootHex,
                 Cosignatures = cosigs,
                 Verified = verified,
                 LogVerified = logSignatureVerified,
-                Message = $"WARNING: witness-keys absent: {cosigs} cosignatures present, none verified"
+                Message = "trust keys required: at least 2 witness cosignatures must verify with witness-keys or --policy keys (witness-keys absent)"
             };
         }
 
@@ -162,6 +178,55 @@ public static class Quorum
             };
         }
 
+        if (cosigs < 2)
+        {
+            if (!keysProvided && allowUnverified)
+            {
+                return new VerdictOutput
+                {
+                    Ok = false,
+                    Status = "UNVERIFIED",
+                    ExitCode = ExitQuorum,
+                    Origin = note.Origin,
+                    TreeSize = note.TreeSize,
+                    Root = rootHex,
+                    Cosignatures = cosigs,
+                    Verified = verified,
+                    LogVerified = logSignatureVerified,
+                    Message = $"UNVERIFIED: witness-keys absent: {cosigs} cosignatures present, none verified (--allow-unverified)"
+                };
+            }
+            if (!keysProvided)
+            {
+                return new VerdictOutput
+                {
+                    Ok = false,
+                    Status = "FAIL",
+                    ExitCode = ExitQuorum,
+                    Origin = note.Origin,
+                    TreeSize = note.TreeSize,
+                    Root = rootHex,
+                    Cosignatures = cosigs,
+                    Verified = verified,
+                    LogVerified = logSignatureVerified,
+                    Message = "trust keys required: provide witness-keys or --policy keys to verify checkpoint.note"
+                };
+            }
+            return new VerdictOutput
+            {
+                Ok = false,
+                Status = "FAIL",
+                ExitCode = ExitQuorum,
+                Origin = note.Origin,
+                TreeSize = note.TreeSize,
+                Root = rootHex,
+                Cosignatures = cosigs,
+                Verified = verified,
+                LogVerified = logSignatureVerified,
+                Message = $"checkpoint.note needs at least 2 witness cosignatures, found {cosigs}"
+            };
+        }
+
         return new VerdictOutput
         {
             Ok = false,
@@ -173,7 +238,7 @@ public static class Quorum
             Cosignatures = cosigs,
             Verified = verified,
             LogVerified = logSignatureVerified,
-            Message = $"checkpoint.note needs at least 2 witness cosignatures, found {cosigs}"
+            Message = "checkpoint.note verification failed"
         };
     }
 

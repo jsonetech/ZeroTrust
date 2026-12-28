@@ -93,7 +93,15 @@ export function rebuildSignedReceiptLeaf(env: ReceiptEnvelope, receiptCanonical:
   return out;
 }
 
-export function verifyReceiptEnvelope(envRaw: string, receiptCanonical: Uint8Array): ReceiptEnvelope {
+export function isTrustedEd25519Key(pk: Uint8Array, trusted: Uint8Array[]): boolean {
+  return pk.length === 32 && trusted.some((k) => bytesEqual(k, pk));
+}
+
+export function verifyReceiptEnvelope(
+  envRaw: string,
+  receiptCanonical: Uint8Array,
+  trustedKeys: Uint8Array[]
+): ReceiptEnvelope {
   let env: ReceiptEnvelope;
   try {
     env = JSON.parse(envRaw) as ReceiptEnvelope;
@@ -123,6 +131,12 @@ export function verifyReceiptEnvelope(envRaw: string, receiptCanonical: Uint8Arr
   if (pubKey.length !== 32 || isZeroKey(pubKey)) {
     throw new Error("receipt.envelope.json publicKeyHex is invalid or all-zero");
   }
+  if (trustedKeys.length === 0) {
+    throw new Error("receipt.envelope.json publicKeyHex cannot be verified: no trust keys provided (--policy receipt_keys/logs or --witness-keys)");
+  }
+  if (!isTrustedEd25519Key(pubKey, trustedKeys)) {
+    throw new Error("receipt.envelope.json publicKeyHex is not trusted by policy or witness-keys");
+  }
   const expectedKid = bytesToHex(sha256(pubKey).slice(0, 8));
   if (expectedKid !== env.kid) {
     throw new Error(`receipt.envelope.json kid ${env.kid} differs from SHA-256(publicKey)[:8] ${expectedKid}`);
@@ -141,7 +155,8 @@ export function verifyBundleArtifacts(
   bundleDir: string,
   leafIndex: bigint,
   treeSize: bigint,
-  root: Uint8Array
+  root: Uint8Array,
+  trustedKeys: Uint8Array[] = []
 ): { result: BundleVerification; exitCode: number; error?: string } {
   const result: BundleVerification = { merkleVerified: false, receiptVerified: false, tsaStatus: "absent" };
   const exists = (p: string) => fs.existsSync(p) && fs.statSync(p).isFile();
@@ -164,7 +179,7 @@ export function verifyBundleArtifacts(
     try {
       const envRaw = fs.readFileSync(envPath, "utf-8");
       const recRaw = new Uint8Array(fs.readFileSync(recPath));
-      const env = verifyReceiptEnvelope(envRaw, recRaw);
+      const env = verifyReceiptEnvelope(envRaw, recRaw, trustedKeys);
       rebuiltLeaf = rebuildSignedReceiptLeaf(env, recRaw);
       result.receiptVerified = true;
     } catch (e) {

@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -7,6 +10,8 @@ namespace D2Note.Verify;
 public sealed class EvidencePackVerdict
 {
     [JsonPropertyName("ok")] public bool Ok { get; set; }
+    [JsonPropertyName("status")] public string? Status { get; set; }
+    [JsonPropertyName("exit_code")] public int ExitCode { get; set; }
     [JsonPropertyName("systemId")] public string SystemId { get; set; } = "";
     [JsonPropertyName("systemVersion")] public string SystemVersion { get; set; } = "";
     [JsonPropertyName("retentionClass")] public string RetentionClass { get; set; } = "";
@@ -21,6 +26,7 @@ public sealed class EvidencePackVerdict
 
 public static class EvidencePack
 {
+    private static readonly byte[] ReceiptV12Domain = Encoding.UTF8.GetBytes("nexus-acp/receipt/v1.2\0");
     private static readonly HashSet<string> ValidRiskTiers = new(StringComparer.Ordinal)
     {
         "prohibited", "high_risk_annex_i", "high_risk_annex_iii", "limited_art50", "minimal",
@@ -34,30 +40,108 @@ public static class EvidencePack
         "six_months", "six_years", "ten_years",
     };
 
-    public static JsonElement ParseEvidencePack(byte[] raw)
+    // ------------------------------------------------------------------
+    // Canonical manifest-byte extraction (exact bytes the seal signs).
+    // ------------------------------------------------------------------
+
+    static byte[]? RawJsonObjectValue(byte[] raw, string key)
+    {
+        var needle = Encoding.UTF8.GetBytes("\"" + key + "\"");
+        var idx = IndexOf(raw, needle);
+        if (idx < 0) return null;
+        var i = idx + needle.Length;
+        while (i < raw.Length && IsWs(raw[i])) i++;
+        if (i >= raw.Length || raw[i] != (byte)':') return null;
+        i++;
+        while (i < raw.Length && IsWs(raw[i])) i++;
+        if (i >= raw.Length || raw[i] != (byte)'{') return null;
+        var start = i;
+        var depth = 0;
+        var inString = false;
+        var escaped = false;
+        for (; i < raw.Length; i++)
+        {
+            var c = (char)raw[i];
+            if (inString)
+            {
+                if (escaped) { escaped = false; }
+                else if (c == '\\') { escaped = true; }
+                else if (c == '"') { inString = false; }
+                continue;
+            }
+            if (c == '"') { inString = true; }
+            else if (c == '{') { depth++; }
+            else if (c == '}')
+            {
+                depth--;
+                if (depth == 0) return raw[start..(i + 1)];
+            }
+        }
+        return null;
+    }
+
+    static bool IsWs(byte b) => b is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n';
+
+    static int IndexOf(byte[] haystack, byte[] needle)
+    {
+        for (var i = 0; i <= haystack.Length - needle.Length; i++)
+        {
+            var match = true;
+            for (var j = 0; j < needle.Length; j++)
+            {
+                if (haystack[i + j] != needle[j]) { match = false; break; }
+            }
+            if (match) return i;
+        }
+        return -1;
+    }
+
+    // ------------------------------------------------------------------
+    // Parse: raw manifest or {manifest, retentionSeal} envelope.
+    // ------------------------------------------------------------------
+
+    public static (JsonElement Manifest, JsonElement? Seal, byte[] ManifestCanon) ParseEvidencePackDocument(byte[] raw)
     {
         using var doc = JsonDocument.Parse(raw);
         var root = doc.RootElement;
         if (root.ValueKind != JsonValueKind.Object)
             throw new FormatException("evidence pack JSON must be an object");
-        if (root.TryGetProperty("manifest", out var wrapped) && wrapped.ValueKind == JsonValueKind.Object)
-            root = wrapped;
-        if (!root.TryGetProperty("schemaVersion", out var sv) || sv.ValueKind != JsonValueKind.String || string.IsNullOrEmpty(sv.GetString()))
-            throw new FormatException("missing schemaVersion");
-        return root.Clone();
+
+        byte[] manifestCanon = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("manifest", out var wrapped) && wrapped.ValueKind == JsonValueKind.Object
+            ? RawJsonObjectValue(raw, "manifest") ?? Encoding.UTF8.GetBytes(wrapped.GetRawText())
+            : raw;
+
+        JsonElement? seal = null;
+        if (root.TryGetProperty("retentionSeal", out var s) && s.ValueKind == JsonValueKind.Object)
+            seal = s.Clone();
+
+        // Re-parse manifest bytes to get a JsonElement rooted at the manifest object.
+        using var manifestDoc = JsonDocument.Parse(manifestCanon);
+        var manifest = manifestDoc.RootElement.Clone();
+        return (manifest, seal, manifestCanon);
     }
 
-    private static string GetString(JsonElement obj, string prop)
+    public static JsonElement ParseEvidencePack(byte[] raw)
+    {
+        var (manifest, _, _) = ParseEvidencePackDocument(raw);
+        return manifest;
+    }
+
+    // ------------------------------------------------------------------
+    // Shape validation (fail-closed).
+    // ------------------------------------------------------------------
+
+    static string GetString(JsonElement obj, string prop)
         => obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.String
             ? el.GetString() ?? ""
             : "";
 
-    private static ulong GetUInt64(JsonElement obj, string prop)
+    static ulong GetUInt64(JsonElement obj, string prop)
         => obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(prop, out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetUInt64(out var val)
             ? val
             : 0;
 
-    public static EvidencePackVerdict VerifyEvidencePack(JsonElement manifest)
+    public static EvidencePackVerdict VerifyEvidencePackShape(JsonElement manifest)
     {
         var verdict = new EvidencePackVerdict();
         var system = manifest.TryGetProperty("system", out var s) && s.ValueKind == JsonValueKind.Object ? s : default;
@@ -183,28 +267,240 @@ public static class EvidencePack
         return verdict;
     }
 
+    // ------------------------------------------------------------------
+    // Retention seal cryptographic verification.
+    // ------------------------------------------------------------------
+
+    public static (int ExitCode, string? Error) VerifyRetentionSeal(JsonElement manifest, JsonElement? seal, byte[] manifestCanon, byte[][] trustedKeys)
+    {
+        if (trustedKeys == null || trustedKeys.Length == 0)
+            return (18, "evidence pack requires trust keys (--policy receipt_keys/logs or --trust-keys)");
+        if (seal is null)
+            return (10, "missing signed retentionSeal: evidence pack cannot be authenticated");
+        var s = seal.Value;
+        if (GetString(s, "alg") != "Ed25519")
+            return (10, "retentionSeal alg must be Ed25519");
+        var receiptId = GetString(s, "receiptId");
+        if (string.IsNullOrEmpty(receiptId) || receiptId != GetString(manifest, "retentionSealReceiptId"))
+            return (10, "retentionSeal receiptId does not match manifest retentionSealReceiptId");
+
+        var pubHex = GetString(s, "publicKeyHex");
+        var kid = GetString(s, "kid");
+        var payloadSha = GetString(s, "payloadSha256");
+        var sigHex = GetString(s, "signatureHex");
+        if (pubHex.Length != 64 || !IsLowercaseHex(pubHex) ||
+            kid.Length != 16 || !IsLowercaseHex(kid) ||
+            payloadSha.Length != 64 || !IsLowercaseHex(payloadSha) ||
+            sigHex.Length != 128 || !IsLowercaseHex(sigHex))
+            return (10, "retentionSeal has invalid hex fields");
+
+        byte[] pubKey;
+        try { pubKey = Convert.FromHexString(pubHex); }
+        catch { return (10, "retentionSeal publicKeyHex is invalid or all-zero"); }
+        if (pubKey.Length != 32 || Crypto.IsZeroKey(pubKey))
+            return (10, "retentionSeal publicKeyHex is invalid or all-zero");
+        if (!trustedKeys.Any(pk => pk.AsSpan().SequenceEqual(pubKey)))
+            return (18, "retentionSeal publicKeyHex is not trusted by policy or trust-keys");
+        var expectedKid = Convert.ToHexStringLower(SHA256.HashData(pubKey)[..8]);
+        if (expectedKid != kid)
+            return (10, "retentionSeal kid differs from SHA-256(publicKey)[:8]");
+        var manifestHash = Convert.ToHexStringLower(SHA256.HashData(manifestCanon));
+        if (manifestHash != payloadSha)
+            return (10, "retentionSeal payloadSha256 differs from manifest hash");
+        byte[] sig;
+        try { sig = Convert.FromHexString(sigHex); }
+        catch { return (10, "retentionSeal signatureHex decode failed"); }
+        if (sig.Length != 64)
+            return (10, "retentionSeal signatureHex decode failed");
+        var msg = new byte[ReceiptV12Domain.Length + manifestCanon.Length];
+        Buffer.BlockCopy(ReceiptV12Domain, 0, msg, 0, ReceiptV12Domain.Length);
+        Buffer.BlockCopy(manifestCanon, 0, msg, ReceiptV12Domain.Length, manifestCanon.Length);
+        if (!Crypto.VerifyEd25519("retentionSeal", sig, msg, pubKey))
+            return (10, "retentionSeal Ed25519 signature invalid");
+        return (0, null);
+    }
+
+    static bool IsLowercaseHex(string s) =>
+        s.Length > 0 && s.All(c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
+
+    // ------------------------------------------------------------------
+    // Strict verification: shape + seal crypto.
+    // ------------------------------------------------------------------
+
+    public static EvidencePackVerdict VerifyEvidencePackStrict(JsonElement manifest, JsonElement? seal, byte[] manifestCanon, byte[][] trustedKeys, bool allowUnverified)
+    {
+        var v = VerifyEvidencePackShape(manifest);
+        var (code, err) = VerifyRetentionSeal(manifest, seal, manifestCanon, trustedKeys);
+        if (err is not null)
+        {
+            if (allowUnverified && (code == 18 || err.Contains("missing signed retentionSeal")))
+            {
+                v.Status = "UNVERIFIED";
+                v.ExitCode = 18;
+                v.Errors.Add($"UNVERIFIED: {err} (--allow-unverified)");
+            }
+            else
+            {
+                v.Status = "FAIL";
+                v.ExitCode = code;
+                v.Errors.Add(err);
+            }
+        }
+        if (v.Status is null)
+        {
+            if (v.Errors.Count > 0)
+            {
+                v.Status = "FAIL";
+                v.ExitCode = 4;
+            }
+            else
+            {
+                v.Status = "OK";
+                v.ExitCode = 0;
+            }
+        }
+        v.Ok = v.Status == "OK" && v.Errors.Count == 0;
+        return v;
+    }
+
+    // Backward-compatible shape-only verification (no seal crypto).
+    public static EvidencePackVerdict VerifyEvidencePack(JsonElement manifest)
+    {
+        return VerifyEvidencePackShape(manifest);
+    }
+
+    // ------------------------------------------------------------------
+    // CLI.
+    // ------------------------------------------------------------------
+
     public static int RunCli(string[] args)
     {
         var jsonOut = args.Contains("--json");
-        var paths = args.Where(a => a != "--json").ToArray();
-        if (paths.Length != 1)
+        var filtered = args.Where(a => a != "--json").ToArray();
+
+        string? policyFile = null;
+        string? trustKeysDir = null;
+        bool allowUnverified = false;
+        string? path = null;
+
+        for (var i = 0; i < filtered.Length; i++)
         {
-            Console.Error.WriteLine("usage: verify-d2 --evidence-pack <manifest.json> [--json]");
+            var arg = filtered[i];
+            if (arg == "--policy")
+            {
+                if (i + 1 >= filtered.Length) { Console.Error.WriteLine("FAIL: --policy requires a file path"); return 2; }
+                policyFile = filtered[++i];
+            }
+            else if (arg == "--trust-keys")
+            {
+                if (i + 1 >= filtered.Length) { Console.Error.WriteLine("FAIL: --trust-keys requires a directory path"); return 2; }
+                trustKeysDir = filtered[++i];
+            }
+            else if (arg == "--allow-unverified")
+            {
+                allowUnverified = true;
+            }
+            else if (arg.StartsWith("-"))
+            {
+                Console.Error.WriteLine($"FAIL: unknown flag: {arg}");
+                return 2;
+            }
+            else if (path is null)
+            {
+                path = arg;
+            }
+            else
+            {
+                Console.Error.WriteLine($"FAIL: unexpected argument: {arg}");
+                return 2;
+            }
+        }
+
+        if (path is null)
+        {
+            Console.Error.WriteLine("usage: verify-d2 --evidence-pack <pack-dir|manifest.json> [--policy <file>] [--trust-keys <dir>] [--allow-unverified] [--json]");
             return 2;
         }
+
+        Policy? policy = null;
+        if (policyFile is not null)
+        {
+            try { policy = PolicyLoader.Load(policyFile); }
+            catch (IOException ex) { Console.Error.WriteLine($"FAIL: policy not readable: {ex.Message}"); return 3; }
+            catch (Exception ex) { Console.Error.WriteLine($"FAIL: policy invalid: {ex.Message}"); return 4; }
+        }
+        if (trustKeysDir is not null)
+        {
+            try
+            {
+                var keys = PolicyLoader.ReadWitnessKeysDir(trustKeysDir);
+                policy = PolicyLoader.MergeWitnessKeys(policy, keys);
+            }
+            catch (IOException ex) { Console.Error.WriteLine($"FAIL: trust-keys/ not readable: {ex.Message}"); return 3; }
+        }
+
+        var trustedKeys = policy?.TrustedReceiptKeys() ?? Array.Empty<byte[]>();
+
         byte[] raw;
-        try { raw = File.ReadAllBytes(paths[0]); }
-        catch (Exception ex) { Console.Error.WriteLine($"FAIL: read manifest: {ex.Message}"); return 3; }
-        JsonElement manifest;
-        try { manifest = ParseEvidencePack(raw); }
-        catch (Exception ex) { Console.Error.WriteLine($"FAIL: {ex.Message}"); return 4; }
-        var verdict = VerifyEvidencePack(manifest);
-        if (jsonOut)
-            Console.WriteLine(JsonSerializer.Serialize(verdict, new JsonSerializerOptions { WriteIndented = true }));
-        else if (verdict.Ok)
-            Console.WriteLine($"OK: {verdict.SystemId}@{verdict.SystemVersion} ({verdict.ComplianceCount} articles, {verdict.EnvelopeCount} envelopes, {verdict.TestReportCount} reports, {verdict.OutOfEnvelopeCount} drift warnings)");
+        bool isDir = Directory.Exists(path);
+        if (isDir)
+        {
+            raw = null!;
+            foreach (var name in new[] { "manifest.json", "evidence-pack.json" })
+            {
+                var cand = Path.Combine(path, name);
+                if (File.Exists(cand))
+                {
+                    try { raw = File.ReadAllBytes(cand); } catch { raw = null!; }
+                    break;
+                }
+            }
+            if (raw is null) { Console.Error.WriteLine("FAIL: manifest.json not found in evidence pack directory"); return 3; }
+        }
         else
+        {
+            try { raw = File.ReadAllBytes(path); }
+            catch (Exception ex) { Console.Error.WriteLine($"FAIL: read manifest: {ex.Message}"); return 3; }
+        }
+
+        JsonElement manifest = default;
+        JsonElement? seal = null;
+        byte[] manifestCanon = Array.Empty<byte>();
+        try { (manifest, seal, manifestCanon) = ParseEvidencePackDocument(raw); }
+        catch (Exception ex) { Console.Error.WriteLine($"FAIL: {ex.Message}"); return 4; }
+
+        // A separate retentionSeal.json in a pack directory takes priority over a wrapper seal.
+        if (isDir)
+        {
+            var sealCand = Path.Combine(path, "retentionSeal.json");
+            if (File.Exists(sealCand))
+            {
+                try
+                {
+                    var fileSealRaw = File.ReadAllBytes(sealCand);
+                    using var fsd = JsonDocument.Parse(fileSealRaw);
+                    var fileSeal = fsd.RootElement.Clone();
+                    if (fileSeal.ValueKind == JsonValueKind.Object)
+                        seal = fileSeal;
+                }
+                catch (JsonException ex) { Console.Error.WriteLine($"FAIL: invalid retentionSeal.json: {ex.Message}"); return 4; }
+            }
+        }
+
+        var verdict = VerifyEvidencePackStrict(manifest, seal, manifestCanon, trustedKeys, allowUnverified);
+        var jsonOpts = new JsonSerializerOptions { WriteIndented = true };
+        if (jsonOut)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(verdict, jsonOpts));
+        }
+        else if (verdict.Ok)
+        {
+            Console.WriteLine($"OK: {verdict.SystemId}@{verdict.SystemVersion} ({verdict.ComplianceCount} articles, {verdict.EnvelopeCount} envelopes, {verdict.TestReportCount} reports, {verdict.OutOfEnvelopeCount} drift warnings)");
+        }
+        else
+        {
             Console.Error.WriteLine($"FAIL: {string.Join("; ", verdict.Errors)}");
-        return verdict.Ok ? 0 : 4;
+        }
+        return verdict.ExitCode;
     }
 }

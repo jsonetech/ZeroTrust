@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .crypto import (
+    ED25519_PUBKEY_SIZE,
     PAYLOAD_TYPE_LOG,
     decode_hex,
     decode_public_key_32,
@@ -34,6 +35,7 @@ class WitnessPolicy:
 class Policy:
     log_vkeys: list[LogVkey] = field(default_factory=list)
     witnesses: list[WitnessPolicy] = field(default_factory=list)
+    receipt_keys: list[bytes] = field(default_factory=list)
 
     def log_vkey_for_origin(self, origin: str) -> LogVkey | None:
         for lg in self.log_vkeys:
@@ -52,6 +54,32 @@ class Policy:
             if w.name == wid:
                 return w.public_key
         return None
+
+    def trusted_receipt_keys(self) -> list[bytes]:
+        """Ed25519 trust anchors for receipts and evidence-pack seals.
+
+        Includes explicit receipt_keys plus log-vkey and witness public keys
+        (32-byte Ed25519 only), deduplicated. Mirrors Go Policy.TrustedReceiptKeys.
+        """
+        out: list[bytes] = []
+        seen: set[str] = set()
+
+        def add(pk: bytes) -> None:
+            if len(pk) != ED25519_PUBKEY_SIZE or is_zero_key(pk):
+                return
+            hex_key = pk.hex()
+            if hex_key in seen:
+                return
+            seen.add(hex_key)
+            out.append(pk)
+
+        for k in self.receipt_keys:
+            add(k)
+        for lg in self.log_vkeys:
+            add(lg.public_key)
+        for w in self.witnesses:
+            add(w.public_key)
+        return out
 
 
 def parse_policy_dict(data: dict[str, Any]) -> Policy:
@@ -89,6 +117,11 @@ def parse_policy_dict(data: dict[str, Any]) -> Policy:
             raise ValueError(f"duplicate witness public key for {name}")
         seen_keys.add(pk)
         policy.witnesses.append(WitnessPolicy(name=name, operator=w["operator"], public_key=pk))
+    for raw in data.get("receipt_keys") or []:
+        pk = decode_public_key_32(raw)
+        if is_zero_key(pk):
+            raise ValueError(f"invalid receipt_keys entry: zero key")
+        policy.receipt_keys.append(pk)
     return policy
 
 

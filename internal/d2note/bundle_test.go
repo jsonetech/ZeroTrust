@@ -73,7 +73,8 @@ func TestVerifyBundleArtifactsReceiptAndMerkle(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir, "receipt.leaf.canonical.json"), leafBytes, 0o600)
 	_ = os.WriteFile(filepath.Join(dir, "inclusion-proof.txt"), []byte(hex.EncodeToString(otherLeaf[:])+"\n"), 0o600)
 
-	res, code, err := VerifyBundleArtifacts(dir, 0, 2, root[:])
+	trusted := [][]byte{pub}
+	res, code, err := VerifyBundleArtifacts(dir, 0, 2, root[:], trusted)
 	if err != nil || code != 0 {
 		t.Fatalf("expected OK, got code=%d err=%v", code, err)
 	}
@@ -81,9 +82,19 @@ func TestVerifyBundleArtifactsReceiptAndMerkle(t *testing.T) {
 		t.Fatalf("unexpected result: %+v", res)
 	}
 
+	// A3-2: receipt with unknown publicKeyHex (attacker-controlled key) must fail policy (18).
+	_, code, err = VerifyBundleArtifacts(dir, 0, 2, root[:], [][]byte{make([]byte, 32)})
+	if err == nil || code != 18 {
+		t.Fatalf("expected untrusted receipt key failure (18), got code=%d err=%v", code, err)
+	}
+	_, code, err = VerifyBundleArtifacts(dir, 0, 2, root[:], nil)
+	if err == nil || code != 18 {
+		t.Fatalf("expected missing trust keys failure (18), got code=%d err=%v", code, err)
+	}
+
 	// Tampered receipt leaf must fail with exit code 10 (crypto).
 	_ = os.WriteFile(filepath.Join(dir, "receipt.leaf.canonical.json"), []byte(`{"tampered":true}`), 0o600)
-	_, code, err = VerifyBundleArtifacts(dir, 0, 2, root[:])
+	_, code, err = VerifyBundleArtifacts(dir, 0, 2, root[:], trusted)
 	if err == nil || code != 10 {
 		t.Fatalf("expected crypto failure (10), got code=%d err=%v", code, err)
 	}

@@ -1,6 +1,7 @@
 package d2note
 
 import (
+	"crypto/ed25519"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -66,8 +67,40 @@ type WitnessPolicy struct {
 
 // Policy es el conjunto de anclas de confianza del verificador.
 type Policy struct {
-	LogVkeys  []LogVkey
-	Witnesses []WitnessPolicy
+	LogVkeys    []LogVkey
+	Witnesses   []WitnessPolicy
+	ReceiptKeys [][]byte // Ed25519 keys trusted to sign receipts and evidence-pack seals
+}
+
+// TrustedReceiptKeys devuelve las claves Ed25519 de confianza para recibos y sellos.
+// Incluye claves explícitas receipt_keys, claves de log y claves de testigo de 32 bytes.
+func (p *Policy) TrustedReceiptKeys() [][]byte {
+	if p == nil {
+		return nil
+	}
+	var out [][]byte
+	seen := make(map[string]bool)
+	add := func(pk []byte) {
+		if len(pk) != ed25519.PublicKeySize || EsClaveCero(pk) {
+			return
+		}
+		hexKey := hex.EncodeToString(pk)
+		if seen[hexKey] {
+			return
+		}
+		seen[hexKey] = true
+		out = append(out, append([]byte(nil), pk...))
+	}
+	for _, k := range p.ReceiptKeys {
+		add(k)
+	}
+	for _, lg := range p.LogVkeys {
+		add(lg.PublicKey)
+	}
+	for _, w := range p.Witnesses {
+		add(w.PublicKey)
+	}
+	return out
 }
 
 // LogVkeyForOrigin busca la clave de log declarada para el origen dado.
@@ -458,6 +491,34 @@ func LeerClavesWitness(dir string) (map[string][]byte, error) {
 	return claves, nil
 }
 
+// MergeWitnessKeysIntoPolicy adds witness key files as trust anchors without mutating policy.
+func MergeWitnessKeysIntoPolicy(policy *Policy, witnessKeys map[string][]byte) *Policy {
+	if len(witnessKeys) == 0 {
+		return policy
+	}
+	merged := &Policy{}
+	if policy != nil {
+		merged.LogVkeys = append(merged.LogVkeys, policy.LogVkeys...)
+		merged.Witnesses = append(merged.Witnesses, policy.Witnesses...)
+		merged.ReceiptKeys = append(merged.ReceiptKeys, policy.ReceiptKeys...)
+	}
+	existing := make(map[string]bool, len(merged.Witnesses))
+	for _, w := range merged.Witnesses {
+		existing[w.Name] = true
+	}
+	for wid, pk := range witnessKeys {
+		if existing[wid] {
+			continue
+		}
+		merged.Witnesses = append(merged.Witnesses, WitnessPolicy{
+			Name:      wid,
+			Operator:  wid,
+			PublicKey: pk,
+		})
+	}
+	return merged
+}
+
 // policyJSON es la forma serializada de la política de confianza.
 type policyJSON struct {
 	PolicyVersion uint32 `json:"policy_version"`
@@ -471,6 +532,7 @@ type policyJSON struct {
 		Operator string `json:"operator"`
 		VKey     string `json:"vkey"`
 	} `json:"witnesses"`
+	ReceiptKeys []string `json:"receipt_keys"`
 }
 
 // CargarPolicy lee un archivo de política JSON y devuelve una *Policy.
@@ -542,6 +604,13 @@ func CargarPolicy(path string) (*Policy, error) {
 			Operator:  w.Operator,
 			PublicKey: pk,
 		})
+	}
+	for _, raw := range pj.ReceiptKeys {
+		pk, err := ClavePublicaDesdeHexOBase64(raw)
+		if err != nil || EsClaveCero(pk) {
+			return nil, &PolicyFormatError{Msg: "invalid receipt_keys entry: " + raw}
+		}
+		p.ReceiptKeys = append(p.ReceiptKeys, pk)
 	}
 	return p, nil
 }

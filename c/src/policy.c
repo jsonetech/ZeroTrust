@@ -44,6 +44,10 @@ void d2note_policy_free(d2note_policy_t *p) {
         free(p->witnesses[i].public_key);
     }
     free(p->witnesses);
+    for (size_t i = 0; i < p->receipt_keys_len; i++) {
+        free(p->receipt_keys[i]);
+    }
+    free(p->receipt_keys);
     free(p);
 }
 
@@ -173,9 +177,86 @@ bool d2note_policy_parse_json(const char *raw, size_t len, d2note_policy_t **out
         }
     }
 
+    const jm_value_t *rk = jm_obj_get(root, "receipt_keys");
+    if (rk && rk->type == JM_ARRAY && rk->items_len > 0) {
+        p->receipt_keys = (uint8_t **)calloc(rk->items_len, sizeof(uint8_t *));
+        if (!p->receipt_keys) { d2note_policy_free(p); jm_free(root); return false; }
+        for (size_t i = 0; i < rk->items_len; i++) {
+            const jm_value_t *item = rk->items[i];
+            if (!item || item->type != JM_STRING) {
+                snprintf(err_buf, err_cap, "invalid receipt_keys entry");
+                d2note_policy_free(p);
+                jm_free(root);
+                return false;
+            }
+            uint8_t pk[32];
+            if (!d2note_decode_pubkey32(item->str_val, pk)) {
+                snprintf(err_buf, err_cap, "invalid receipt_keys entry: %s", item->str_val);
+                d2note_policy_free(p);
+                jm_free(root);
+                return false;
+            }
+            if (d2note_is_zero_key(pk, 32)) {
+                snprintf(err_buf, err_cap, "invalid receipt_keys entry: zero key");
+                d2note_policy_free(p);
+                jm_free(root);
+                return false;
+            }
+            uint8_t *copy = (uint8_t *)malloc(32);
+            if (!copy) { d2note_policy_free(p); jm_free(root); return false; }
+            memcpy(copy, pk, 32);
+            p->receipt_keys[i] = copy;
+            p->receipt_keys_len++;
+        }
+    }
+
     jm_free(root);
     *out = p;
     return true;
+}
+
+uint8_t **d2note_policy_trusted_receipt_keys(const d2note_policy_t *p, size_t *out_len) {
+    if (!p || !out_len) return NULL;
+    /* Dedup 32-byte non-zero keys: receipt_keys, then log, then witness keys. */
+    size_t cap = p->receipt_keys_len + p->logs_len + p->witnesses_len;
+    uint8_t **out = (uint8_t **)calloc(cap ? cap : 1, sizeof(uint8_t *));
+    if (!out) return NULL;
+    size_t n = 0;
+    for (size_t i = 0; i < p->receipt_keys_len; i++) {
+        const uint8_t *pk = p->receipt_keys[i];
+        if (d2note_is_zero_key(pk, 32)) continue;
+        bool dup = false;
+        for (size_t j = 0; j < n; j++) { if (memcmp(out[j], pk, 32) == 0) { dup = true; break; } }
+        if (dup) continue;
+        uint8_t *copy = (uint8_t *)malloc(32);
+        if (!copy) continue;
+        memcpy(copy, pk, 32);
+        out[n++] = copy;
+    }
+    for (size_t i = 0; i < p->logs_len; i++) {
+        const uint8_t *pk = p->logs[i].public_key;
+        if (d2note_is_zero_key(pk, 32)) continue;
+        bool dup = false;
+        for (size_t j = 0; j < n; j++) { if (memcmp(out[j], pk, 32) == 0) { dup = true; break; } }
+        if (dup) continue;
+        uint8_t *copy = (uint8_t *)malloc(32);
+        if (!copy) continue;
+        memcpy(copy, pk, 32);
+        out[n++] = copy;
+    }
+    for (size_t i = 0; i < p->witnesses_len; i++) {
+        const uint8_t *pk = p->witnesses[i].public_key;
+        if (d2note_is_zero_key(pk, 32)) continue;
+        bool dup = false;
+        for (size_t j = 0; j < n; j++) { if (memcmp(out[j], pk, 32) == 0) { dup = true; break; } }
+        if (dup) continue;
+        uint8_t *copy = (uint8_t *)malloc(32);
+        if (!copy) continue;
+        memcpy(copy, pk, 32);
+        out[n++] = copy;
+    }
+    *out_len = n;
+    return out;
 }
 
 bool d2note_policy_load(const char *path, d2note_policy_t **out, char *err_buf, size_t err_cap) {

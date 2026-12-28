@@ -9,7 +9,8 @@ d2note_verdict_t d2note_verify_quorum(
     const d2note_note_t *note,
     const d2note_policy_t *policy,
     bool log_signature_verified,
-    bool keys_provided
+    bool keys_provided,
+    bool allow_unverified
 ) {
     d2note_verdict_t v;
     memset(&v, 0, sizeof(v));
@@ -50,11 +51,19 @@ d2note_verdict_t d2note_verify_quorum(
     }
 
     if (cosigs >= 2 && verified == 0) {
-        v.ok = true;
-        v.status = "WARNING";
-        v.exit_code = D2NOTE_EXIT_OK;
+        if (allow_unverified) {
+            v.ok = false;
+            v.status = "UNVERIFIED";
+            v.exit_code = D2NOTE_EXIT_QUORUM;
+            snprintf(v.message, sizeof(v.message),
+                     "UNVERIFIED: witness-keys absent: %zu cosignatures present, none verified (--allow-unverified)", cosigs);
+            return v;
+        }
+        v.ok = false;
+        v.status = "FAIL";
+        v.exit_code = D2NOTE_EXIT_QUORUM;
         snprintf(v.message, sizeof(v.message),
-                 "WARNING: witness-keys absent: %zu cosignatures present, none verified", cosigs);
+                 "trust keys required: at least 2 witness cosignatures must verify with witness-keys or --policy keys (witness-keys absent)");
         return v;
     }
 
@@ -67,11 +76,36 @@ d2note_verdict_t d2note_verify_quorum(
         return v;
     }
 
+    if (cosigs < 2) {
+        if (!keys_provided && allow_unverified) {
+            v.ok = false;
+            v.status = "UNVERIFIED";
+            v.exit_code = D2NOTE_EXIT_QUORUM;
+            snprintf(v.message, sizeof(v.message),
+                     "UNVERIFIED: witness-keys absent: %zu cosignatures present, none verified (--allow-unverified)", cosigs);
+            return v;
+        }
+        if (!keys_provided) {
+            v.ok = false;
+            v.status = "FAIL";
+            v.exit_code = D2NOTE_EXIT_QUORUM;
+            snprintf(v.message, sizeof(v.message),
+                     "trust keys required: provide witness-keys or --policy keys to verify checkpoint.note");
+            return v;
+        }
+        v.ok = false;
+        v.status = "FAIL";
+        v.exit_code = D2NOTE_EXIT_QUORUM;
+        snprintf(v.message, sizeof(v.message),
+                 "checkpoint.note needs at least 2 witness cosignatures, found %zu", cosigs);
+        return v;
+    }
+
     v.ok = false;
     v.status = "FAIL";
     v.exit_code = D2NOTE_EXIT_QUORUM;
     snprintf(v.message, sizeof(v.message),
-             "checkpoint.note needs at least 2 witness cosignatures, found %zu", cosigs);
+             "checkpoint.note verification failed");
     return v;
 }
 

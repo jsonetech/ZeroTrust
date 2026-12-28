@@ -35,6 +35,15 @@ public final class Crypto {
 
     private Crypto() {}
 
+    public static byte[] sha256(byte[] data) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            return md.digest(data);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
     public static byte[] deriveKeyId(String name, byte typ, byte[] publicKey) {
         try {
             MessageDigest sha = MessageDigest.getInstance("SHA-256");

@@ -76,7 +76,9 @@ def rebuild_signed_receipt_leaf(env: dict[str, str], receipt_canonical: bytes) -
     return prefix + receipt_canonical + suffix
 
 
-def verify_receipt_envelope(env_raw: str, receipt_canonical: bytes) -> dict[str, str]:
+def verify_receipt_envelope(
+    env_raw: str, receipt_canonical: bytes, trusted_keys: list[bytes]
+) -> dict[str, str]:
     try:
         env = json.loads(env_raw)
     except Exception as exc:
@@ -107,6 +109,12 @@ def verify_receipt_envelope(env_raw: str, receipt_canonical: bytes) -> dict[str,
     pub_key = bytes.fromhex(pub_hex)
     if len(pub_key) != 32 or is_zero_key(pub_key):
         raise ValueError("receipt.envelope.json publicKeyHex is invalid or all-zero")
+    if not trusted_keys:
+        raise ValueError(
+            "receipt.envelope.json publicKeyHex cannot be verified: no trust keys provided (--policy receipt_keys/logs or --witness-keys)"
+        )
+    if not any(pk == pub_key for pk in trusted_keys):
+        raise ValueError("receipt.envelope.json publicKeyHex is not trusted by policy or witness-keys")
     expected_kid = hashlib.sha256(pub_key).hexdigest()[:16]
     if expected_kid != kid:
         raise ValueError(f"receipt.envelope.json kid {kid} differs from SHA-256(publicKey)[:8] {expected_kid}")
@@ -121,6 +129,7 @@ def verify_bundle_artifacts(
     leaf_index: int,
     tree_size: int,
     root: bytes,
+    trusted_keys: list[bytes] | None = None,
 ) -> tuple[BundleVerification, int, str | None]:
     res = BundleVerification(tsa_status="absent")
     bdir = Path(bundle_dir)
@@ -139,12 +148,14 @@ def verify_bundle_artifacts(
         if not (has_env and has_rec):
             return res, 4, "bundle must contain both receipt.envelope.json and receipt.canonical.json"
         try:
-            env = verify_receipt_envelope(env_path.read_text(encoding="utf-8"), rec_path.read_bytes())
+            env = verify_receipt_envelope(env_path.read_text(encoding="utf-8"), rec_path.read_bytes(), trusted_keys or [])
             rebuilt_leaf = rebuild_signed_receipt_leaf(env, rec_path.read_bytes())
             res.receipt_verified = True
         except ValueError as exc:
             msg = str(exc)
             code = 4 if ("invalid JSON" in msg or "must be " in msg) else 10
+            if "not trusted" in msg or "no trust keys provided" in msg:
+                code = 18
             return res, code, msg
 
     if has_leaf or has_proof:

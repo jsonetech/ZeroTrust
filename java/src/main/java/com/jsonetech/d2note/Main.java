@@ -19,7 +19,9 @@ public final class Main {
         String noteFile;
         String witnessKeysDir;
         String policyFile;
+        String trustKeysDir;
         boolean jsonOutput;
+        boolean allowUnverified;
     }
 
     public static void main(String[] args) throws Exception {
@@ -50,7 +52,7 @@ public final class Main {
     private static CliOptions parseArgs(String[] args) {
         if (args.length == 0) {
             throw new IllegalArgumentException(
-                "usage: verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>] [--json] | verify-d2 --note <file> [--witness-keys <dir>] [--policy <file>] [--json]"
+                "usage: verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>] [--trust-keys <dir>] [--allow-unverified] [--json] | verify-d2 --note <file> [--witness-keys <dir>] [--policy <file>] [--trust-keys <dir>] [--allow-unverified] [--json]"
             );
         }
         CliOptions opts = new CliOptions();
@@ -70,6 +72,11 @@ public final class Main {
                     if (i + 1 >= args.length) throw new IllegalArgumentException("--witness-keys requires a directory path");
                     opts.witnessKeysDir = args[++i];
                 }
+                case "--trust-keys" -> {
+                    if (i + 1 >= args.length) throw new IllegalArgumentException("--trust-keys requires a directory path");
+                    opts.trustKeysDir = args[++i];
+                }
+                case "--allow-unverified" -> opts.allowUnverified = true;
                 case "--json" -> opts.jsonOutput = true;
                 default -> {
                     if (arg.startsWith("-")) throw new IllegalArgumentException("unknown flag: " + arg);
@@ -165,7 +172,7 @@ public final class Main {
             } catch (Exception e) {
                 return fail(Quorum.EXIT_FORMAT, e.getMessage());
             }
-            Bundle.BundleCheckOutcome bOut = Bundle.verifyBundleArtifacts(Path.of(opts.bundleDir), leafIndexJson, treeSizeJson, note.root);
+            Bundle.BundleCheckOutcome bOut = Bundle.verifyBundleArtifacts(Path.of(opts.bundleDir), leafIndexJson, treeSizeJson, note.root, policy == null ? null : policy.trustedReceiptKeys());
             if (bOut.error() != null) {
                 return fail(bOut.exitCode(), bOut.error());
             }
@@ -182,6 +189,15 @@ public final class Main {
                 return fail(Quorum.EXIT_READ, "witness-keys/ not readable: " + e.getMessage());
             }
         }
+        if (opts.trustKeysDir != null) {
+            try {
+                Map<String, byte[]> keys = Policy.readWitnessKeysDir(Path.of(opts.trustKeysDir));
+                policy = Policy.mergeWitnessKeys(policy, keys);
+                keysProvided = true;
+            } catch (IOException e) {
+                return fail(Quorum.EXIT_READ, "trust-keys/ not readable: " + e.getMessage());
+            }
+        }
         if (policy != null) keysProvided = true;
 
         String[] lines = Parser.splitNoteLines(noteText);
@@ -192,7 +208,7 @@ public final class Main {
             return fail(Quorum.classifyError(e.getMessage()), e.getMessage());
         }
 
-        Quorum.VerdictOutput v = Quorum.verify(note, policy, note.logSignatureVerified, keysProvided);
+        Quorum.VerdictOutput v = Quorum.verify(note, policy, note.logSignatureVerified, keysProvided, opts.allowUnverified);
         if (bundleRes != null) {
             return new Quorum.VerdictOutput(
                 v.ok(), v.status(), v.exit_code(), v.origin(), v.tree_size(), v.root(),

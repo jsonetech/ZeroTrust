@@ -17,7 +17,7 @@
 
 typedef struct {
     bool ok;
-    const char *status; /* "OK", "WARNING", "FAIL" */
+    const char *status; /* "OK", "UNVERIFIED", "FAIL" */
     int exit_code;
     size_t cosignatures;
     size_t verified;
@@ -30,7 +30,8 @@ d2note_verdict_t d2note_verify_quorum(
     const d2note_note_t *note,
     const d2note_policy_t *policy,
     bool log_signature_verified,
-    bool keys_provided
+    bool keys_provided,
+    bool allow_unverified
 );
 
 int d2note_classify_error(const char *msg);

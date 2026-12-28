@@ -58,7 +58,7 @@ public enum D2NoteQuorum {
     public static let exitQuorum = 17
     public static let exitPolicy = 18
 
-    public static func verify(note: CheckpointNote, policy: Policy?, logSignatureVerified: Bool, keysProvided: Bool) -> VerdictOutput {
+    public static func verify(note: CheckpointNote, policy: Policy?, logSignatureVerified: Bool, keysProvided: Bool, allowUnverified: Bool = false) -> VerdictOutput {
         let cosigs = note.distinctCosignatures()
         let verified = note.verifiedCosignatures()
         let rootHex = D2NoteCrypto.bytesToHex(note.root)
@@ -73,12 +73,24 @@ public enum D2NoteQuorum {
             return VerdictOutput(ok: true, status: "OK", exit_code: exitOk, origin: note.origin, tree_size: note.treeSize, root: rootHex, cosignatures: cosigs, verified: verified, legacy: false, log_verified: logSignatureVerified, message: "OK: checkpoint.note binds tree_size \(note.treeSize) and root \(rootHex) (\(verified) cosignatures verified offline)")
         }
         if cosigs >= 2 && verified == 0 {
-            return VerdictOutput(ok: true, status: "WARNING", exit_code: exitOk, origin: note.origin, tree_size: note.treeSize, root: rootHex, cosignatures: cosigs, verified: verified, legacy: false, log_verified: logSignatureVerified, message: "WARNING: witness-keys absent: \(cosigs) cosignatures present, none verified")
+            if allowUnverified {
+                return VerdictOutput(ok: false, status: "UNVERIFIED", exit_code: exitQuorum, origin: note.origin, tree_size: note.treeSize, root: rootHex, cosignatures: cosigs, verified: verified, legacy: false, log_verified: logSignatureVerified, message: "UNVERIFIED: witness-keys absent: \(cosigs) cosignatures present, none verified (--allow-unverified)")
+            }
+            return VerdictOutput(ok: false, status: "FAIL", exit_code: exitQuorum, origin: note.origin, tree_size: note.treeSize, root: rootHex, cosignatures: cosigs, verified: verified, legacy: false, log_verified: logSignatureVerified, message: "trust keys required: at least 2 witness cosignatures must verify with witness-keys or --policy keys (witness-keys absent)")
         }
         if cosigs >= 2 && verified >= 1 {
             return VerdictOutput(ok: false, status: "FAIL", exit_code: exitQuorum, origin: note.origin, tree_size: note.treeSize, root: rootHex, cosignatures: cosigs, verified: verified, legacy: false, log_verified: logSignatureVerified, message: "at least 2 witness cosignatures must verify with witness-keys, verified \(verified)")
         }
-        return VerdictOutput(ok: false, status: "FAIL", exit_code: exitQuorum, origin: note.origin, tree_size: note.treeSize, root: rootHex, cosignatures: cosigs, verified: verified, legacy: false, log_verified: logSignatureVerified, message: "checkpoint.note needs at least 2 witness cosignatures, found \(cosigs)")
+        if cosigs < 2 {
+            if !keysProvided && allowUnverified {
+                return VerdictOutput(ok: false, status: "UNVERIFIED", exit_code: exitQuorum, origin: note.origin, tree_size: note.treeSize, root: rootHex, cosignatures: cosigs, verified: verified, legacy: false, log_verified: logSignatureVerified, message: "UNVERIFIED: witness-keys absent: \(cosigs) cosignatures present, none verified (--allow-unverified)")
+            }
+            if !keysProvided {
+                return VerdictOutput(ok: false, status: "FAIL", exit_code: exitQuorum, origin: note.origin, tree_size: note.treeSize, root: rootHex, cosignatures: cosigs, verified: verified, legacy: false, log_verified: logSignatureVerified, message: "trust keys required: provide witness-keys or --policy keys to verify checkpoint.note")
+            }
+            return VerdictOutput(ok: false, status: "FAIL", exit_code: exitQuorum, origin: note.origin, tree_size: note.treeSize, root: rootHex, cosignatures: cosigs, verified: verified, legacy: false, log_verified: logSignatureVerified, message: "checkpoint.note needs at least 2 witness cosignatures, found \(cosigs)")
+        }
+        return VerdictOutput(ok: false, status: "FAIL", exit_code: exitQuorum, origin: note.origin, tree_size: note.treeSize, root: rootHex, cosignatures: cosigs, verified: verified, legacy: false, log_verified: logSignatureVerified, message: "checkpoint.note verification failed")
     }
 
     public static func classifyError(_ msg: String) -> Int {

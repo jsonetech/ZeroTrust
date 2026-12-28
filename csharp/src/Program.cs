@@ -9,7 +9,9 @@ public sealed class CliOptions
     public string? NoteFile { get; set; }
     public string? WitnessKeysDir { get; set; }
     public string? PolicyFile { get; set; }
+    public string? TrustKeysDir { get; set; }
     public bool JsonOutput { get; set; }
+    public bool AllowUnverified { get; set; }
 }
 
 internal sealed class CheckpointJson
@@ -63,7 +65,7 @@ public static class Program
     public static CliOptions ParseArgs(string[] args)
     {
         if (args.Length == 0)
-            throw new ArgumentException("usage: verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>] [--json] | verify-d2 --note <file> [--witness-keys <dir>] [--policy <file>] [--json]");
+            throw new ArgumentException("usage: verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>] [--trust-keys <dir>] [--allow-unverified] [--json] | verify-d2 --note <file> [--witness-keys <dir>] [--policy <file>] [--trust-keys <dir>] [--allow-unverified] [--json]");
 
         var opts = new CliOptions();
         for (var i = 0; i < args.Length; i++)
@@ -84,6 +86,15 @@ public static class Program
             {
                 if (i + 1 >= args.Length) throw new ArgumentException("--witness-keys requires a directory path");
                 opts.WitnessKeysDir = args[++i];
+            }
+            else if (arg == "--trust-keys")
+            {
+                if (i + 1 >= args.Length) throw new ArgumentException("--trust-keys requires a directory path");
+                opts.TrustKeysDir = args[++i];
+            }
+            else if (arg == "--allow-unverified")
+            {
+                opts.AllowUnverified = true;
             }
             else if (arg == "--json")
             {
@@ -232,7 +243,7 @@ public static class Program
             {
                 return Fail(Quorum.ExitFormat, ex.Message);
             }
-            var (bRes, bCode, bErr) = Bundle.VerifyBundleArtifacts(opts.BundleDir!, leafIndexJson.Value, treeSizeJson.Value, note.Root);
+            var (bRes, bCode, bErr) = Bundle.VerifyBundleArtifacts(opts.BundleDir!, leafIndexJson.Value, treeSizeJson.Value, note.Root, policy?.TrustedReceiptKeys());
             if (bErr is not null)
                 return Fail(bCode, bErr);
             bundleRes = bRes;
@@ -252,6 +263,19 @@ public static class Program
                 return Fail(Quorum.ExitRead, $"witness-keys/ not readable: {ex.Message}");
             }
         }
+        if (opts.TrustKeysDir is not null)
+        {
+            try
+            {
+                var trustKeys = PolicyLoader.ReadWitnessKeysDir(opts.TrustKeysDir);
+                policy = PolicyLoader.MergeWitnessKeys(policy, trustKeys);
+                keysProvided = true;
+            }
+            catch (IOException ex)
+            {
+                return Fail(Quorum.ExitRead, $"trust-keys/ not readable: {ex.Message}");
+            }
+        }
         if (policy is not null) keysProvided = true;
 
         var lines = Parser.SplitNoteLines(noteText);
@@ -265,7 +289,7 @@ public static class Program
             return Fail(Quorum.ClassifyError(ex.Message), ex.Message);
         }
 
-        var verdict = Quorum.Verify(note, policy, note.LogSignatureVerified, keysProvided);
+        var verdict = Quorum.Verify(note, policy, note.LogSignatureVerified, keysProvided, opts.AllowUnverified);
         if (bundleRes is not null)
         {
             verdict.MerkleVerified = bundleRes.MerkleVerified;

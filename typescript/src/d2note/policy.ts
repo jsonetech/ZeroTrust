@@ -33,6 +33,23 @@ export interface WitnessPolicy {
 export class Policy {
   logVkeys: LogVkey[] = [];
   witnesses: WitnessPolicy[] = [];
+  receiptKeys: Uint8Array[] = [];
+
+  trustedReceiptKeys(): Uint8Array[] {
+    const out: Uint8Array[] = [];
+    const seen = new Set<string>();
+    const add = (pk: Uint8Array): void => {
+      if (pk.length !== 32 || isZeroKey(pk)) return;
+      const hex = bytesToHex(pk);
+      if (seen.has(hex)) return;
+      seen.add(hex);
+      out.push(pk);
+    };
+    for (const k of this.receiptKeys) add(k);
+    for (const lg of this.logVkeys) add(lg.publicKey);
+    for (const w of this.witnesses) add(w.publicKey);
+    return out;
+  }
 
   logVkeyForOrigin(origin: string): LogVkey | undefined {
     return this.logVkeys.find((l) => l.origin === origin);
@@ -51,6 +68,7 @@ interface PolicyJSON {
   policy_version?: number;
   logs?: Array<{ origin: string; key_id: string; public_key: string }>;
   witnesses?: Array<{ name: string; operator: string; vkey: string }>;
+  receipt_keys?: string[];
 }
 
 export function parsePolicyJSON(raw: string): Policy {
@@ -101,6 +119,16 @@ export function parsePolicyJSON(raw: string): Policy {
     seenKeys.add(pkHex);
     p.witnesses.push({ name: w.name, operator: w.operator, publicKey: pk });
   }
+  for (const raw of pj.receipt_keys ?? []) {
+    let pk: Uint8Array;
+    try {
+      pk = decodePublicKey32(raw);
+    } catch (e) {
+      throw new PolicyFormatError(`invalid receipt_keys entry: ${(e as Error).message}`);
+    }
+    if (isZeroKey(pk)) throw new PolicyFormatError("invalid receipt_keys entry: zero key");
+    p.receiptKeys.push(pk);
+  }
   return p;
 }
 
@@ -134,6 +162,7 @@ export function mergeWitnessKeys(policy: Policy | undefined, keys: Map<string, U
   if (policy) {
     merged.logVkeys.push(...policy.logVkeys);
     merged.witnesses.push(...policy.witnesses);
+    merged.receiptKeys.push(...policy.receiptKeys);
   }
   const existing = new Set(merged.witnesses.map((w) => w.name));
   for (const [wid, pk] of keys.entries()) {

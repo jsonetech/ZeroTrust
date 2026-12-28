@@ -37,3 +37,9 @@ add_executable(test_d2note tests/test_d2note.c)
 target_link_libraries(test_d2note PRIVATE d2note)
 target_compile_options(test_d2note PRIVATE -Wall -Wextra -Werror)
 add_test(NAME d2note_vectors COMMAND test_d2note ${CMAKE_CURRENT_SOURCE_DIR}/../testdata/vectors/manifest.json)
+
+# Evidence-pack strict verification (A3-3): fabricated seal, zero cosigs, forged receipt negatives.
+add_executable(test_evidence_pack tests/test_evidence_pack.c)
+target_link_libraries(test_evidence_pack PRIVATE d2note)
+target_compile_options(test_evidence_pack PRIVATE -Wall -Wextra -Werror)
+add_test(NAME evidence_pack_strict COMMAND test_evidence_pack ${CMAKE_CURRENT_SOURCE_DIR}/../testdata/vectors/manifest.json)

@@ -3,7 +3,15 @@ package com.jsonetech.d2note;
 
 import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import static org.junit.jupiter.api.Assertions.*;
+
+import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters;
+import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters;
+import org.bouncycastle.crypto.generators.Ed25519KeyPairGenerator;
+import org.bouncycastle.crypto.KeyGenerationParameters;
+import org.bouncycastle.crypto.signers.Ed25519Signer;
+import org.bouncycastle.security.Security;
 
 final class EvidencePackTest {
     @Test
@@ -76,5 +84,143 @@ final class EvidencePackTest {
         EvidencePack.Verdict v = EvidencePack.verify(EvidencePack.parse(raw));
         assertFalse(v.ok());
         assertTrue(v.errors().size() >= 4);
+    }
+
+    @Test
+    void strictRequiresTrustKeysExit18() throws Exception {
+        JsonNode manifest = validManifest();
+        byte[] canon = canonicalBytes(manifest);
+        int[] res = EvidencePack.verifyRetentionSeal0(manifest, null, canon, new byte[0][]);
+        assertEquals(18, res[0]);
+    }
+
+    @Test
+    void strictValidSealOk() throws Exception {
+        Object[] keys = generateEd25519();
+        Ed25519PrivateKeyParameters priv = (Ed25519PrivateKeyParameters) keys[0];
+        byte[] pub = (byte[]) keys[1];
+        String kid = (String) keys[2];
+        byte[][] trusted = new byte[][] { pub };
+
+        JsonNode manifest = validManifest();
+        byte[] canon = canonicalBytes(manifest);
+        JsonNode seal = signSeal(manifest, priv, pub, kid, "r-seal-1");
+
+        int[] res = EvidencePack.verifyRetentionSeal0(manifest, seal, canon, trusted);
+        assertEquals(0, res[0]);
+
+        EvidencePack.Verdict v = EvidencePack.verifyEvidencePackStrict(manifest, seal, canon, trusted, false);
+        assertTrue(v.ok());
+        assertEquals("OK", v.status());
+        assertEquals(0, v.exitCode());
+    }
+
+    @Test
+    void strictAllowUnverifiedUnverified() throws Exception {
+        Object[] keys = generateEd25519();
+        byte[] pub = (byte[]) keys[1];
+        String kid = (String) keys[2];
+        byte[][] trusted = new byte[][] { pub };
+
+        JsonNode manifest = validManifest();
+        byte[] canon = canonicalBytes(manifest);
+        EvidencePack.Verdict v = EvidencePack.verifyEvidencePackStrict(manifest, null, canon, trusted, true);
+        assertFalse(v.ok());
+        assertEquals("UNVERIFIED", v.status());
+        assertEquals(18, v.exitCode());
+    }
+
+    @Test
+    void strictTamperedManifestExit10() throws Exception {
+        Object[] keys = generateEd25519();
+        Ed25519PrivateKeyParameters priv = (Ed25519PrivateKeyParameters) keys[0];
+        byte[] pub = (byte[]) keys[1];
+        String kid = (String) keys[2];
+        byte[][] trusted = new byte[][] { pub };
+
+        JsonNode manifest = validManifest();
+        byte[] canon = canonicalBytes(manifest);
+        JsonNode seal = signSeal(manifest, priv, pub, kid, "r-seal-1");
+        byte[] tampered = new byte[canon.length + 1];
+        System.arraycopy(canon, 0, tampered, 0, canon.length);
+        tampered[canon.length] = (byte) ' ';
+
+        int[] res = EvidencePack.verifyRetentionSeal0(manifest, seal, tampered, trusted);
+        assertEquals(10, res[0]);
+    }
+
+    // ----- helpers -----
+
+    static final byte[] RECEIPT_V12_DOMAIN = "nexus-acp/receipt/v1.2\0".getBytes(StandardCharsets.US_ASCII);
+
+    static JsonNode validManifest() throws Exception {
+        String json = """
+            {
+              "schemaVersion": "1.0",
+              "system": {
+                "systemId": "sys-credit-01",
+                "version": "1.0.0",
+                "name": "Credit Scorer",
+                "role": "provider",
+                "riskTier": "high_risk_annex_iii",
+                "retentionClass": "ten_years",
+                "blockedDeploy": false
+              },
+              "retention": {
+                "systemId": "sys-credit-01",
+                "retentionClass": "ten_years",
+                "minRetainUntilUnix": 2100000000,
+                "updatedAtUnix": 1766680000
+              },
+              "envelopes": [
+                { "receiptId": "r-env-1", "payload": { "envelopeId": "env-1", "systemId": "sys-credit-01" } }
+              ],
+              "testReports": [],
+              "complianceArticles": [ "EP-INVENTORY" ],
+              "retentionSealReceiptId": "r-seal-1",
+              "exportedAtUnix": 1766680000
+            }
+            """;
+        return EvidencePack.parseDocument(json.getBytes(StandardCharsets.UTF_8)).manifest();
+    }
+
+    static byte[] canonicalBytes(JsonNode manifest) {
+        return MAPPER.writeValueAsBytes(manifest);
+    }
+
+    static Object[] generateEd25519() throws Exception {
+        Ed25519KeyPairGenerator gen = new Ed25519KeyPairGenerator();
+        gen.init(new KeyGenerationParameters(new java.security.SecureRandom(), 256));
+        org.bouncycastle.crypto.AsymmetricCipherKeyPair pair = gen.generateKeyPair();
+        Ed25519PrivateKeyParameters priv = (Ed25519PrivateKeyParameters) pair.getPrivate();
+        Ed25519PublicKeyParameters pub = (Ed25519PublicKeyParameters) pair.getPublic();
+        byte[] pubBytes = pub.getEncoded();
+        String kid = bytesToHex(java.util.Arrays.copyOf(MessageDigest.getInstance("SHA-256").digest(pubBytes), 8));
+        return new Object[] { priv, pubBytes, kid };
+    }
+
+    static String bytesToHex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder();
+        for (byte b : bytes) sb.append(String.format("%02x", b));
+        return sb.toString();
+    }
+
+    static JsonNode signSeal(JsonNode manifest, Ed25519PrivateKeyParameters priv, byte[] pub, String kid, String receiptId) throws Exception {
+        byte[] canon = canonicalBytes(manifest);
+        byte[] msg = new byte[RECEIPT_V12_DOMAIN.length + canon.length];
+        System.arraycopy(RECEIPT_V12_DOMAIN, 0, msg, 0, RECEIPT_V12_DOMAIN.length);
+        System.arraycopy(canon, 0, msg, RECEIPT_V12_DOMAIN.length, canon.length);
+        Ed25519Signer signer = new Ed25519Signer();
+        signer.init(true, priv);
+        signer.update(msg, 0, msg.length);
+        byte[] sig = signer.generateSignature();
+        ObjectNode seal = MAPPER.createObjectNode();
+        seal.put("receiptId", receiptId);
+        seal.put("alg", "Ed25519");
+        seal.put("kid", kid);
+        seal.put("payloadSha256", bytesToHex(MessageDigest.getInstance("SHA-256").digest(canon)));
+        seal.put("publicKeyHex", bytesToHex(pub));
+        seal.put("signatureHex", bytesToHex(sig));
+        return seal;
     }
 }
