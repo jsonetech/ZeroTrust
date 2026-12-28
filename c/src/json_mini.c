@@ -245,32 +245,32 @@ static jm_value_t *parse_value(parser_t *p) {
         return v;
     }
     if (c == '-' || isdigit((unsigned char)c)) {
-        size_t start = p->pos;
         bool neg = false;
         if (c == '-') { neg = true; p->pos++; }
         uint64_t val = 0;
-        bool is_uint = !neg;
+        bool ovf = false;
         if (p->pos >= p->len || !isdigit((unsigned char)p->s[p->pos])) return NULL;
         while (p->pos < p->len && isdigit((unsigned char)p->s[p->pos])) {
             uint64_t d = (uint64_t)(p->s[p->pos++] - '0');
-            if (is_uint) {
-                if (val > (UINT64_MAX - d) / 10) is_uint = false;
+            if (!ovf) {
+                if (val > (UINT64_MAX - d) / 10) ovf = true;
                 else val = val * 10 + d;
             }
         }
+        bool frac = false;
         if (p->pos < p->len && (p->s[p->pos] == '.' || p->s[p->pos] == 'e' || p->s[p->pos] == 'E')) {
-            is_uint = false;
+            frac = true;
             while (p->pos < p->len && (isalnum((unsigned char)p->s[p->pos]) ||
                    p->s[p->pos] == '.' || p->s[p->pos] == '+' || p->s[p->pos] == '-')) {
                 p->pos++;
             }
         }
-        (void)start;
         jm_value_t *v = (jm_value_t *)calloc(1, sizeof(jm_value_t));
         if (!v) return NULL;
         v->type = JM_NUMBER;
         v->uint_val = val;
-        v->is_uint = is_uint;
+        v->is_uint = !neg && !ovf && !frac;
+        v->is_neg = neg && !ovf && !frac;
         return v;
     }
     return NULL;

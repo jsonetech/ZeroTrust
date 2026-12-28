@@ -4,6 +4,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 typedef struct {
     bool ok;
@@ -27,7 +28,7 @@ typedef struct {
 typedef struct {
     char receipt_id[128];
     char alg[16];
-    char kid[16];
+    char kid[17]; /* 16 hex chars + NUL: 16 truncated the kid and broke valid-seal verification */
     char payload_sha256[65];
     char public_key_hex[65];
     char signature_hex[129];

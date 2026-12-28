@@ -303,9 +303,10 @@ int main(int argc, char **argv) {
             return v.exit_code;
         }
         size_t nkeys = 0;
-        const uint8_t **tkeys = policy ? d2note_policy_trusted_receipt_keys(policy, &nkeys) : NULL;
-        int b_code = d2note_verify_bundle_artifacts(bundle_dir, leaf_index_json, tree_size_json, note->root, tkeys, nkeys, &bundle_res, err, sizeof(err));
-        free((void *)tkeys);
+        uint8_t **tkeys = policy ? d2note_policy_trusted_receipt_keys(policy, &nkeys) : NULL;
+        int b_code = d2note_verify_bundle_artifacts(bundle_dir, leaf_index_json, tree_size_json, note->root,
+                                                    (const uint8_t **)tkeys, nkeys, &bundle_res, err, sizeof(err));
+        free(tkeys);
         if (b_code != 0) {
             d2note_verdict_t v = { .ok = false, .status = "FAIL", .exit_code = b_code };
             snprintf(v.message, sizeof(v.message), "%s", err);
