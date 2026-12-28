@@ -51,6 +51,34 @@ Estado `UNVERIFIED`: cuando no hay claves de confianza y se pasa `--allow-unveri
   - `verify.go` — quórum 2-of-3 (`VerificarQuorum`), `VerificarRootContraJSON`, `LeafIndexValido`
   - `evidence_pack.go` — `VerifyEvidencePackStrict`, `VerifyRetentionSeal`, `ParseEvidencePackDocument`
   - `note_test.go` — tests con `testing` estándar y `t.TempDir()` para bundles
+- `mcp-server/main.go` — servidor MCP sobre stdio (JSON-RPC 2.0) que expone `verify_d2`, `verify_evidence_pack` y `explain_verdict` como herramientas de solo lectura, con fail-closed obligatorio cuando falten claves de confianza
+- `mcp-server/main_test.go` — pruebas unitarias del servidor MCP (vectores negativos obligatorios)
+
+## Servidor MCP (`mcp-server/`)
+
+El servidor MCP se ejecuta sobre stdio y expone tres herramientas de solo lectura:
+
+### Flags de inicio
+
+- `--trusted-key HEX` (repeatable): clave pública Ed25519 de confianza (64 chars hex, 32 bytes, no-cero). Configura las anclas de confianza del servidor. Nunca se reciben como argumento del modelo.
+- `--trusted-policy PATH`: archivo JSON de política con `receipt_keys`, `logs` y `witnesses`. Se fusiona con las claves `--trusted-key`.
+- `--parse-only`: parsea flags y sale (auto-test).
+
+### Herramientas MCP
+
+| Herramienta | Descripción |
+|---|---|
+| `verify_d2` | Verificación offline D2/C2SP sobre un bundle/checkpoint. Parámetros: `bundle_dir` (req), `witness_keys_dir`, `policy_file`, `allow_unverified`, `json`. |
+| `verify_evidence_pack` | Verificación de Evidence Pack con sello de retención Ed25519. Parámetros: `pack_dir` (req), `policy_file`, `trust_keys_dir`, `allow_unverified`, `json`. |
+| `explain_verdict` | Traduce un código de salida o estado a lenguaje natural. Parámetros: `exit_code` o `status`. |
+
+### Reglas de seguridad (fail-closed)
+
+- Las claves de confianza se configuran solo en el servidor (flags de inicio), nunca se inyectan desde el modelo.
+- Sin trusted keys ni `--trusted-policy`, `verify_d2` y `verify_evidence_pack` devuelven `UNVERIFIED`/`FAIL` con salida ≠ 0, nunca `OK`/0.
+- Con `--allow-unverified` y sin claves, el estado es `UNVERIFIED` con salida ≠ 0.
+- `verify_d2` requiere que `receipt.publicKeyHex` coincida con una trusted key del servidor; sin trusted keys o clave no coincidente → `exit_code 18` o `17`.
+- `verify_evidence_pack` rechaza paquetes fabricados (sin recibos firmados, sin sello de retención válido) → `exit_code 18` o `10`.
 
 ## Convenciones técnicas
 

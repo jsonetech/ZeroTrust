@@ -30,6 +30,7 @@ c/build/
 # Swift
 swift/.build/
 swift/build/
+swift/mcp-server/.build/
 
 # OS / Editor noise
 .DS_Store
