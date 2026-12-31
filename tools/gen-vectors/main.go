@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -68,10 +69,15 @@ type WitnessData struct {
 	VKey     string `json:"vkey"`
 }
 
-func deterministicEd25519(label string) (ed25519.PublicKey, ed25519.PrivateKey) {
-	seed := sha256.Sum256([]byte("zerotrust-d2-vector-" + label))
+func deterministicEd25519(seedPrefix, label string) (ed25519.PublicKey, ed25519.PrivateKey) {
+	seed := sha256.Sum256([]byte(seedPrefix + label))
 	priv := ed25519.NewKeyFromSeed(seed[:])
 	return priv.Public().(ed25519.PublicKey), priv
+}
+
+func deterministicMLDSA44(seedPrefix string) (*mldsa.PrivateKey, error) {
+	seed := sha256.Sum256([]byte(seedPrefix + "w-mldsa"))
+	return mldsa.NewPrivateKey(mldsa.MLDSA44(), seed[:])
 }
 
 func makeNote(origin string, treeSize uint64, rootB64 string, sigLines []string, crlf bool) string {
@@ -104,22 +110,51 @@ func makeEd25519Cosig(wid string, pub ed25519.PublicKey, priv ed25519.PrivateKey
 }
 
 func main() {
-	const vectorTS uint64 = 1735140000
+	seedFlag := flag.String("seed", "", "optional 64-char hex seed for deterministic Ed25519 + ML-DSA-44 vector/anchor generation")
+	variantsFlag := flag.Int("variants", 1, "number of deterministic variants per run when -seed is set (must be >= 1)")
+	outFlag := flag.String("out", filepath.Join("testdata", "vectors"), "output directory for manifest.json")
+	flag.Parse()
+
+	if *variantsFlag < 1 {
+		panic("-variants must be >= 1")
+	}
+
+	seedPrefix := "zerotrust-d2-vector-"
+	var seedBytes []byte
+	if *seedFlag != "" {
+		decoded, err := hex.DecodeString(*seedFlag)
+		if err != nil || len(decoded) != 32 {
+			panic("-seed must be a 64-character lowercase hex string (32 bytes)")
+		}
+		seedBytes = decoded
+		seedPrefix = "zerotrust-d2-seed-" + *seedFlag + "-"
+	}
+
+	const baseVectorTS uint64 = 1735140000
+	vectorTS := baseVectorTS
+	treeSize := uint64(12)
+	leafIndex := uint64(5)
 
 	root := make([]byte, 32)
-	for i := range root {
-		root[i] = byte(0x30 + i)
+	if len(seedBytes) == 32 {
+		r := sha256.Sum256(append(append([]byte(nil), seedBytes...), []byte(":root")...))
+		copy(root, r[:])
+		treeSize = 1 + uint64(binary.BigEndian.Uint32(r[:4])%4096)
+		leafIndex = uint64(binary.BigEndian.Uint32(r[4:8])) % treeSize
+		vectorTS = baseVectorTS + uint64(binary.BigEndian.Uint32(r[8:12])%86400)
+	} else {
+		for i := range root {
+			root[i] = byte(0x30 + i)
+		}
 	}
 	rootHex := hex.EncodeToString(root)
 	rootB64 := base64.StdEncoding.EncodeToString(root)
 	origin := "nexus-zt.log/" + rootHex
-	treeSize := uint64(12)
-	leafIndex := uint64(5)
 	canonical := fmt.Sprintf("%s\n%d\n%s\n", origin, treeSize, rootB64)
 	canonBytes := []byte(canonical)
 	cosigMsg := d2note.ConstruirMensajeCosignatura(vectorTS, canonBytes)
 
-	logPub, logPriv := deterministicEd25519("log")
+	logPub, logPriv := deterministicEd25519(seedPrefix, "log")
 	logKeyID := d2note.DerivarKeyID(origin, 0x01, logPub)
 	logSig := ed25519.Sign(logPriv, canonBytes)
 	logPayload := append(append([]byte(nil), logKeyID...), logSig...)
@@ -129,7 +164,7 @@ func main() {
 	badLogPayload[len(badLogPayload)-1] ^= 0xFF
 	badLogLine := "— " + origin + " " + base64.StdEncoding.EncodeToString(badLogPayload)
 
-	w1Pub, w1Priv := deterministicEd25519("w-ed1")
+	w1Pub, w1Priv := deterministicEd25519(seedPrefix, "w-ed1")
 	w1Line, w1Payload := makeEd25519Cosig("w-ed1", w1Pub, w1Priv, vectorTS, canonBytes)
 	w1BadPayload := append([]byte(nil), w1Payload...)
 	w1BadPayload[len(w1BadPayload)-1] ^= 0xFF
@@ -141,25 +176,37 @@ func main() {
 	w1BadTsPayload[11] ^= 0x01
 	w1BadTsLine := "— w-ed1 " + base64.StdEncoding.EncodeToString(w1BadTsPayload)
 
-	w2Pub, w2Priv := deterministicEd25519("w-ed2")
+	w2Pub, w2Priv := deterministicEd25519(seedPrefix, "w-ed2")
 	w2Line, w2Payload := makeEd25519Cosig("w-ed2", w2Pub, w2Priv, vectorTS, canonBytes)
 	w2BadPayload := append([]byte(nil), w2Payload...)
 	w2BadPayload[len(w2BadPayload)-1] ^= 0xFF
 	w2BadLine := "— w-ed2 " + base64.StdEncoding.EncodeToString(w2BadPayload)
 
-	w3Pub, w3Priv := deterministicEd25519("w-ed3")
+	w3Pub, w3Priv := deterministicEd25519(seedPrefix, "w-ed3")
 	_, w3Payload := makeEd25519Cosig("w-ed3", w3Pub, w3Priv, vectorTS, canonBytes)
 	w3BadPayload := append([]byte(nil), w3Payload...)
 	w3BadPayload[len(w3BadPayload)-1] ^= 0xFF
 	w3BadLine := "— w-ed3 " + base64.StdEncoding.EncodeToString(w3BadPayload)
 
-	// Real ML-DSA-44 keypair (FIPS 204) via Go 1.27 crypto/mldsa
-	mlPriv, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	// Real ML-DSA-44 keypair (FIPS 204) via Go 1.27 crypto/mldsa.
+	// Deterministic when -seed is provided (Z4), suitable for secret anchors.
+	var mlPriv *mldsa.PrivateKey
+	var err error
+	if len(seedBytes) == 32 {
+		mlPriv, err = deterministicMLDSA44(seedPrefix)
+	} else {
+		mlPriv, err = mldsa.GenerateKey(mldsa.MLDSA44())
+	}
 	if err != nil {
 		panic(err)
 	}
 	mlPub := mlPriv.PublicKey().Bytes()
-	mlSig, err := mlPriv.Sign(nil, cosigMsg, nil)
+	var mlSig []byte
+	if len(seedBytes) == 32 {
+		mlSig, err = mlPriv.SignDeterministic(cosigMsg, nil)
+	} else {
+		mlSig, err = mlPriv.Sign(nil, cosigMsg, nil)
+	}
 	if err != nil {
 		panic(err)
 	}
@@ -482,7 +529,7 @@ func main() {
 		Cases: cases,
 	}
 
-	outDir := filepath.Join("testdata", "vectors")
+	outDir := *outFlag
 	if err := os.MkdirAll(outDir, 0755); err != nil {
 		panic(err)
 	}
@@ -494,5 +541,5 @@ func main() {
 	if err := os.WriteFile(outPath, append(data, '\n'), 0644); err != nil {
 		panic(err)
 	}
-	fmt.Printf("wrote %s with %d cases\n", outPath, len(cases))
+	fmt.Printf("wrote %s with %d cases (variants=%d)\n", outPath, len(cases), *variantsFlag)
 }
