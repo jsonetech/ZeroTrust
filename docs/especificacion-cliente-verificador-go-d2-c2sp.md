@@ -301,7 +301,7 @@ Desde la línea 4 en adelante:
    e. Decodificar `base64_payload` (RFC 4648 con padding). Si falla, error.
    f. Clasificar por longitud del payload decodado:
       - **68 bytes (Log, tipo 0x01):** validar que `witness_id == origin`. Si hay `LogVkey` en política para este origen, verificar Ed25519 sobre `note.CanonicalText` con `LogVkey.PublicKey` (B1). Contar como `log_signature_present`. Incrementar `cosignatures`.
-      - **64 bytes (Ed25519 cosignature, tipo 0x04):** buscar clave pública de `witness_id` (vía `witness-keys/` o política). Si existe, verificar con `crypto/ed25519` sobre el cuerpo canónico. Incrementar `cosignatures` y, si verifica, `verified`.
+      - **76 bytes (Ed25519 cosignature, tipo 0x04):** extraer `key_id[0:4]`, `timestamp[4:12]` y `signature[12:76]` (64 B). Buscar clave pública de `witness_id` (vía `witness-keys/` o política) y verificar con `crypto/ed25519` sobre `cosignature/v1\ntime <ts>\n` + `note.CanonicalText`. Incrementar `cosignatures` y, si verifica, `verified`. (Payloads crudos de 64 B se rechazan con exit `4`.)
       - **2432 bytes (ML-DSA-44, tipo 0x06):** extraer `key_id[0:4]`, `timestamp[4:12]` y `signature[12:2432]` (2420 bytes). Si hay clave pública de 1312 bytes para `witness_id`, verificar ML-DSA-44 (FIPS 204) sobre `note.CanonicalText`. Incrementar `cosignatures` y, si verifica, `verified`.
       - **Otro:** error de línea mal formada.
    g. Para tipo 0x04 y 0x06, registrar el `operator_id` de la política para dedupe de quórum (B2).
@@ -311,7 +311,7 @@ Desde la línea 4 en adelante:
 | Condición | Veredicto | Exit code |
 |-----------|-----------|-----------|
 | `cosignatures >= 2` y `verified >= 2` y operadores distintos >= 2 | `OK` — nota válida, quórum alcanzado | 0 |
-| `cosignatures >= 2` y `verified == 0` y no hay claves disponibles | `WARNING` — N cosignatures presentes, ninguna verificada | 0 |
+| `cosignatures >= 2` y `verified == 0` y no hay claves disponibles | `FAIL` (o `UNVERIFIED` con `--allow-unverified`) — contrato estricto A3 | 17 |
 | `cosignatures >= 2` y `verified == 0` y hay claves disponibles | `FAIL` — claves provistas pero ninguna verifica (fail-open fix) | 17 |
 | `cosignatures >= 2` y `1 <= verified < 2` | `FAIL` — quórum insuficiente verificado | 17 |
 | `cosignatures < 2` | `FAIL` — necesita al menos 2 cosignaturas | 17 |
@@ -348,7 +348,7 @@ El cliente Go debe manejar line endings de forma robusta:
 - Clave pública: 32 bytes, almacenada en `witness-keys/<witness_id>.hex` como 64 caracteres hexadecimales minúsculos, o en `vkey` de la política (hex o base64 C2SP).
 - Verificación nativa: usar `crypto/ed25519.Verify(publicKey, message, signature)` de la stdlib de Go.
 - Mensaje a verificar: el cuerpo canónico `<origin>\n<tree_size>\n<root_b64>\n`.
-- Firma: 64 bytes (Ed25519 sobre el cuerpo canónico).
+- Payload: 76 bytes = `key_id[4] ‖ timestamp[8] ‖ signature[64]` (`0x04` cosignatura de testigo; 64 B crudo rechazado con exit `4`).
 
 ### 10.2 ML-DSA-44 (tipo 0x06)
 
@@ -419,7 +419,7 @@ verify-d2 --note <file> [--witness-keys <dir>] [--policy <file>] [--json]
 **Salida:**
 
 - Éxito (`0`): `OK: checkpoint.note binds tree_size N and root <hex> (V cosignatures verified offline)`.
-- Advertencia (`0`): `WARNING: witness-keys absent: N cosignatures present, none verified`.
+- Sin claves de confianza (`17`): `FAIL` (o `UNVERIFIED` con `--allow-unverified`).
 - Fallo (`2`, `3`, `4`, `10`, `17`, `18`): `FAIL: <razón>` por stderr (o JSON en stdout con `--json`).
 
 ---
@@ -451,7 +451,7 @@ type Cosignature struct {
     WitnessID  string
     Type       byte // 0x04 Ed25519, 0x06 ML-DSA-44
     KeyID      []byte // 4 bytes (para 0x04 y 0x06)
-    Timestamp  []byte // 8 bytes big-endian (solo 0x06)
+    Timestamp  []byte // 8 bytes big-endian (0x04 y 0x06)
     Signature  []byte // 64 bytes (0x04) o 2420 bytes (0x06, FIPS 204)
     Payload    []byte // payload completo decodado
     Verified   bool   // para 0x04 y 0x06
@@ -605,7 +605,7 @@ Todos los errores deben ser descriptivos y precedidos por `FAIL:`. Ejemplos obli
 | T1 | Nota D2 válida con 2-of-3 testigos verificados | checkpoint.note con 2 cosignaturas Ed25519 válidas + witness-keys | Exit 0, `OK` |
 | T2 | Nota D2 con 3 cosignaturas, solo 2 claves disponibles | 3 cosignaturas, 2 claves en witness-keys, ambas verifican | Exit 0, `OK` |
 | T3 | Nota D2 con quórum insuficiente (1 verificada) | 2 cosignaturas, solo 1 verifica | Exit != 0, `FAIL` |
-| T4 | Nota D2 sin witness-keys | 2 cosignaturas, sin directorio witness-keys | Exit 0, `WARNING` |
+| T4 | Nota D2 sin witness-keys | 2 cosignaturas, sin directorio witness-keys | Exit `17`, `FAIL` (o `UNVERIFIED` con `--allow-unverified`) |
 | T5 | Nota con root tamperizado | root_b64 modificado en la nota | Exit != 0, `FAIL` (root mismatch) |
 | T6 | Nota con origen legacy `nexus-zt.tlog/v1/` | Origen legacy con firmas `-- ` | Exit != 0, `FAIL` (LegacyNotWitnessed) |
 | T7 | Nota sin separador en blanco | Cuerpo + firmas sin línea en blanco | Exit != 0, `FAIL` |

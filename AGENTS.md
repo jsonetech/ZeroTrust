@@ -12,7 +12,7 @@ Repositorio independiente de NexusZT que implementa verificadores offline de not
 - **C (Kali WSL2, CMake + Ninja + liboqs 0.12.0):** `cmake -S c -B /tmp/d2note-c-build -GNinja && cmake --build /tmp/d2note-c-build && ctest --test-dir /tmp/d2note-c-build --output-on-failure`
 - **Swift (Kali WSL2, Swift 6.4.4 + liboqs 0.12.0):** `cd swift && PKG_CONFIG_PATH=/usr/local/lib/pkgconfig /opt/swift-6.4.4/usr/bin/swift test --scratch-path /tmp/d2note-swift-build-644`
 
-> Nota: el cross-check `tools/verify-all-clients.py` no existe en este repositorio. Cada lenguaje se valida con su propia suite de tests. Go está verificado en Windows (build/vet/test verdes en `f7471bc`).
+> Nota: `tools/verify-all-clients.py` existe y se ejecuta en CI (`.github/workflows/ci.yml`, job `cross-client-matrix`), pasando `--allow-unverified` cuando el caso del manifiesto lo declara. Soporta los presets `windows`, `wsl`, `all` y `--clients <lista>`.
 
 ## Contrato CLI unificado
 
@@ -51,8 +51,9 @@ Estado `UNVERIFIED`: cuando no hay claves de confianza y se pasa `--allow-unveri
   - `verify.go` — quórum 2-of-3 (`VerificarQuorum`), `VerificarRootContraJSON`, `LeafIndexValido`
   - `evidence_pack.go` — `VerifyEvidencePackStrict`, `VerifyRetentionSeal`, `ParseEvidencePackDocument`
   - `note_test.go` — tests con `testing` estándar y `t.TempDir()` para bundles
-- `mcp-server/main.go` — servidor MCP sobre stdio (JSON-RPC 2.0) que expone `verify_d2`, `verify_evidence_pack` y `explain_verdict` como herramientas de solo lectura, con fail-closed obligatorio cuando falten claves de confianza
+- `mcp-server/main.go` — servidor MCP Go sobre stdio (JSON-RPC 2.0) que expone `verify_d2`, `verify_evidence_pack` y `explain_verdict` como herramientas de solo lectura, con fail-closed obligatorio cuando falten claves de confianza
 - `mcp-server/main_test.go` — pruebas unitarias del servidor MCP (vectores negativos obligatorios)
+- `{typescript,python,csharp,java,c,swift}/mcp-server/` — los otros 6 servidores MCP (total: 7 lenguajes; `typescript/mcp-server/` usa `vitest ^5.1.2`)
 
 ## Servidor MCP (`mcp-server/`)
 
@@ -82,11 +83,11 @@ El servidor MCP se ejecuta sobre stdio y expone tres herramientas de solo lectur
 
 ## Convenciones técnicas
 
-- **Payloads D2:** `68 B` (`0x01` firma de log), `64 B` (`0x04` Ed25519), `2432 B` (`0x06` ML-DSA-44: `key_id[4] || timestamp[8] || signature[2420]`, clave pública `1312 B`).
+- **Payloads D2:** `68 B` (`0x01` firma de log), `76 B` (`0x04` Ed25519 testigo: `key_id[4] || timestamp[8] || signature[64]`; 64 B crudo rechazado con exit `4` por `SEC5`), `2432 B` (`0x06` ML-DSA-44: `key_id[4] || timestamp[8] || signature[2420]`, clave pública `1312 B`).
 - **Mensaje firmado:** `<origin>\n<tree_size>\n<root_b64>\n` (normalizando CRLF→LF).
-- **Vectores compartidos:** generados con `go run ./tools/gen-vectors` en `testdata/vectors/manifest.json`.
+- **Vectores compartidos:** 24 casos generados con `go run ./tools/gen-vectors [-seed <hex>] [-variants <n>] [-out <dir>]` en `testdata/vectors/manifest.json`.
 - **`.atl/`** es infraestructura de OpenCode, no parte del proyecto.
-- Módulo Go: `github.com/jsonetech/ZeroTrust/cliente-verificador-go-d2-c2sp`, Go 1.27, solo stdlib.
-- Sin CI ni pre-commit configurados. README.md tiene instrucciones de uso.
+- Módulo Go: `github.com/jsonetech/ZeroTrust/cliente-verificador-go-d2-c2sp`, Go 1.27, solo stdlib (sin `go.sum`).
+- **CI (`.github/workflows/ci.yml`):** 8 jobs (`go`, `typescript`, `python`, `csharp`, `java`, `c`, `swift` y `cross-client-matrix`). `README.md` tiene instrucciones de uso.
 - Especificación: `docs/especificacion-cliente-verificador-go-d2-c2sp.md`.
 - Tareas ODD: `odd/tasks/cliente-verificador-go-d2-c2sp.md`.
