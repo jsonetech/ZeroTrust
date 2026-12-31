@@ -24,7 +24,7 @@ Cada cliente lee artefactos generados por NexusZT (`checkpoint.note`, `checkpoin
 | **B3** | Orígenes personalizados | Cualquier origen no-legacy (`!strings.HasPrefix(origin, "nexus-zt.tlog/v1/")`) se acepta en el parseo; si hay política, debe coincidir exactamente por string con `logs[].origin`. |
 | **S1** | Claves hex o base64 C2SP | `logs[].public_key` (32 B) y `witnesses[].vkey` (32 B Ed25519 o 1312 B ML-DSA-44), así como archivos `witness-keys/*.hex`, aceptan tanto hex como base64 RFC 4648 estricto. |
 | **S3** | Origen legacy (`nexus-zt.tlog/v1/`) | Se parsea y marca `legacy = true` sin error sintáctico, pero **no es witnessed**; devuelve `FAIL` con exit code `17`. |
-| **Security** | Fix de fail-open | `cosignatures >= 2 && verified == 0 && keysProvided` → `FAIL` (exit `17`). Solo se emite `WARNING` (exit `0`) cuando `keysProvided == false` (no se aportó ni `--policy` ni `witness-keys/`). |
+| **Security / A3** | Fix de fail-open y verificación estricta | `cosignatures >= 2 && verified == 0 && keysProvided` → `FAIL` (exit `17`). Sin claves (`keysProvided == false`), también falla cerrado con exit `17`: `FAIL` por defecto o `UNVERIFIED` con `--allow-unverified` (nunca `OK`/exit `0`). |
 
 ---
 
@@ -126,21 +126,22 @@ Cada `key_id` embebido en `0x01`, `0x04` y `0x06` se valida en tiempo constante 
 Todos los clientes soportan ambos modos de invocación (con subcomando opcional `verify` y salida `--json`):
 
 ```text
-verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>] [--json]
-verify-d2 --note <file> [--witness-keys <dir>] [--policy <file>] [--json]
+verify-d2 <bundle-dir> [witness-keys-dir] [--policy <file>] [--allow-unverified] [--json]
+verify-d2 --note <file> [--witness-keys <dir>] [--policy <file>] [--allow-unverified] [--json]
+verify-evidence-pack --manifest <file> [--policy <file> | --trust-keys <dir>] [--allow-unverified] [--json]
 ```
 
 ### Códigos de salida deterministas
 
 | Código | Constante | Significado |
 |---|---|---|
-| `0` | `EXIT_OK` | Verificación `OK` (quórum válido) o `WARNING` (sin claves provistas) |
+| `0` | `EXIT_OK` | Verificación `OK` (quórum válido verificado criptográficamente) |
 | `2` | `EXIT_USAGE` | Error de argumentos o flags CLI |
 | `3` | `EXIT_READ` | Error de lectura de archivo o directorio (`policy`, `checkpoint.json`, `root.bin`, `checkpoint.note`, `witness-keys`) |
-| `4` | `EXIT_FORMAT` | Error de formato (nota truncada, base64 no canónico, sin separador, prefijo distinto a `— `, `leaf_index >= tree_size`, JSON inválido) |
-| `10` | `EXIT_CRYPTO` | Error criptográfico o de integridad (`log signature invalid`, `root differs`, `tree_size differs`) |
-| `17` | `EXIT_QUORUM` | Quórum insuficiente (`verified < 2`, mismo operador, fail-open con claves provistas, `nexus-zt.tlog/v1/` legacy) |
-| `18` | `EXIT_POLICY` | Incumplimiento de política (`LogVkey` declarado en política pero falta firma de log en la nota) |
+| `4` | `EXIT_FORMAT` | Error de formato (nota truncada, base64 no canónico, sin separador, prefijo distinto a `— `, payload `0x04` de 64 B crudo en vez de 76 B, `leaf_index >= tree_size`, JSON inválido) |
+| `10` | `EXIT_CRYPTO` | Error criptográfico o de integridad (`log signature invalid`, `root differs`, `tree_size differs`, sello de retención inválido) |
+| `17` | `EXIT_QUORUM` | Quórum insuficiente (`verified < 2`, mismo operador, fail-open con claves provistas, sin claves de confianza — `FAIL` o `UNVERIFIED` con `--allow-unverified`, `nexus-zt.tlog/v1/` legacy) |
+| `18` | `EXIT_POLICY` | Incumplimiento de política (`LogVkey` declarado en política pero falta firma de log en la nota; `retentionSeal` no confiable) |
 
 ### Salida `--json` (`VerdictOutput`)
 
@@ -166,13 +167,55 @@ verify-d2 --note <file> [--witness-keys <dir>] [--policy <file>] [--json]
 
 | Lenguaje | Ruta | Runtime / Compilador | SHA-256 | Ed25519 | ML-DSA-44 (FIPS 204) |
 |---|---|---|---|---|---|
-| **Go** | [cmd/verify-d2/](file:///c:/Users/sonet/Documents/GitHub/ZeroTrust/cmd/verify-d2/main.go), [internal/d2note/](file:///c:/Users/sonet/Documents/GitHub/ZeroTrust/internal/d2note/crypto.go) | Go `1.27+` | `crypto/sha256` | `crypto/ed25519` | `crypto/mldsa` (stdlib Go 1.27) |
-| **TypeScript** | [typescript/](file:///c:/Users/sonet/Documents/GitHub/ZeroTrust/typescript/package.json) | Node `26.15.1` (`>=26.0.0`) | `@noble/hashes` | `@noble/ed25519` | `@noble/post-quantum` (`ml_dsa44`) |
-| **Python** | [python/](file:///c:/Users/sonet/Documents/GitHub/ZeroTrust/python/pyproject.toml) | Python `3.11+` (`3.15.3`) | `hashlib` | `cryptography` | `dilithium-py` (`ML_DSA_44`) |
-| **C#** | [csharp/](file:///c:/Users/sonet/Documents/GitHub/ZeroTrust/csharp/D2Note.Verify.csproj) | .NET `11.0` | `System.Security.Cryptography.SHA256` | `BouncyCastle.Cryptography` (`2.6.2`) | `BouncyCastle.Cryptography` (`MLDsaSigner`) |
-| **Java** | [java/](file:///c:/Users/sonet/Documents/GitHub/ZeroTrust/java/pom.xml) | OpenJDK `21` (`source/target 17`) | `java.security.MessageDigest` | `bcprov-jdk18on` (`1.80`) | `org.bouncycastle.pqc.crypto.mldsa.MLDSASigner` |
-| **C** | [c/](file:///c:/Users/sonet/Documents/GitHub/ZeroTrust/c/CMakeLists.txt) | GCC `16.2` / C11 (`-Wall -Wextra -Werror`) | `OpenSSL` (`EVP_sha256`) | `libsodium` (`1.0.22`) | `liboqs` (`0.12.0`, `OQS_SIG_alg_ml_dsa_44`) |
-| **Swift** | [swift/](file:///c:/Users/sonet/Documents/GitHub/ZeroTrust/swift/Package.swift) | Swift `6.4.4` | `CryptoKit` (Apple) / `COpenSSL` (Linux) | `CryptoKit` (Apple) / `CSodium` (Linux) | `COQS` (`liboqs 0.12.0`) |
+| **Go** | [`cmd/verify-d2/`](cmd/verify-d2/main.go), [`internal/d2note/`](internal/d2note/crypto.go) | Go `1.27+` | `crypto/sha256` | `crypto/ed25519` | `crypto/mldsa` (stdlib Go 1.27) |
+| **TypeScript** | [`typescript/`](typescript/package.json) | Node `26.15.1` (`>=26.0.0`), `vitest ^5.1.2` | `@noble/hashes` | `@noble/ed25519` | `@noble/post-quantum` (`ml_dsa44`) |
+| **Python** | [`python/`](python/pyproject.toml) | Python `3.11+` (`3.15.3`) | `hashlib` | `cryptography` | `dilithium-py` (`ML_DSA_44`) |
+| **C#** | [`csharp/`](csharp/D2Note.Verify.csproj) | .NET `11.0` | `System.Security.Cryptography.SHA256` | `BouncyCastle.Cryptography` (`2.6.2`) | `BouncyCastle.Cryptography` (`MLDsaSigner`) |
+| **Java** | [`java/`](java/pom.xml) | OpenJDK `21` (`source/target 17`) | `java.security.MessageDigest` | `bcprov-jdk18on` (`1.80`) | `org.bouncycastle.pqc.crypto.mldsa.MLDSASigner` |
+| **C** | [`c/`](c/CMakeLists.txt) | GCC `16.2` / C11 (`-Wall -Wextra -Werror`) | `OpenSSL` (`EVP_sha256`) | `libsodium` (`1.0.22`) | `liboqs` (`0.12.0`, `OQS_SIG_alg_ml_dsa_44`) |
+| **Swift** | [`swift/`](swift/Package.swift) | Swift `6.4.4` | `CryptoKit` (Apple) / `COpenSSL` (Linux) | `CryptoKit` (Apple) / `CSodium` (Linux) | `COQS` (`liboqs 0.12.0`) |
+
+### Servidores MCP (7 lenguajes)
+
+Los 7 ecosistemas exponen un servidor MCP stdio de solo lectura con reglas *fail-closed* (claves confiables fijadas en el arranque del servidor, nunca inyectadas por el modelo): `mcp-server/` (Go), `typescript/mcp-server/` (`vitest ^5.1.2`), `python/mcp-server/`, `csharp/mcp-server/`, `java/mcp-server/`, `c/mcp-server/` y `swift/mcp-server/`.
+
+### Diagramas de arquitectura y verificación
+
+#### 4.1 Pipeline D2/C2SP y códigos de salida fail-closed
+
+```mermaid
+flowchart TD
+    A["Bundle + policy + witness-keys"] --> B["Parseo estricto CRLF -> LF\n(base64 canónico, U+2014)"]
+    B -- "formato inválido / 0x04 != 76 B" --> E4["FAIL (exit 4)"]
+    B --> C["Validación root.bin y tree_size"]
+    C -- "mismatch" --> E10["FAIL (exit 10)"]
+    C --> D{"¿Origen legacy?\nnexus-zt.tlog/v1/"}
+    D -- "sí" --> E17L["FAIL (exit 17)"]
+    D -- "no" --> F{"B1: ¿LogVkey en política?"}
+    F -- "falta 0x01" --> E18["FAIL (exit 18)"]
+    F -- "0x01 inválida" --> E10B["FAIL (exit 10)"]
+    F -- "ok / no requerida" --> G{"¿Claves provistas?"}
+    G -- "no" --> E17A["FAIL / UNVERIFIED (exit 17)"]
+    G -- "sí" --> H["Verificar 0x04 (76 B) y 0x06 (2432 B)\nDeduplicar por operador (B2)"]
+    H -- "operadores distintos < 2" --> E17Q["FAIL (exit 17)"]
+    H -- ">= 2 operadores distintos" --> E0["OK (exit 0)"]
+```
+
+#### 4.2 Clientes, servidores MCP y matriz CI (8 jobs)
+
+```mermaid
+flowchart LR
+    V["tools/gen-vectors\n(-seed, -variants, -out)"] --> M["testdata/vectors/manifest.json\n(24 casos: T1-T11, A3, B1-B3, SEC1-SEC5)"]
+    M --> X["tools/verify-all-clients.py\n(--clients, --allow-unverified)"]
+    X --> GO["Go 1.27 + mcp-server"]
+    X --> TS["TypeScript + mcp-server\n(vitest ^5.1.2, SEC4 fix)"]
+    X --> PY["Python + mcp-server"]
+    X --> CS["C# .NET 11 + mcp-server"]
+    X --> JV["Java 21 + mcp-server"]
+    X --> CC["C11 + mcp-server"]
+    X --> SW["Swift 6.4 + mcp-server"]
+    CI[".github/workflows/ci.yml\n(8 jobs incl. cross-client-matrix)"] --> X
+```
 
 ---
 
@@ -180,23 +223,29 @@ verify-d2 --note <file> [--witness-keys <dir>] [--policy <file>] [--json]
 
 ```text
 ZeroTrust/
-├── go.mod / go.sum                      # Módulo Go principal (Go 1.27)
-├── cmd/verify-d2/                       # CLI Go (main.go, main_test.go)
-├── internal/d2note/                     # Librería Go (crypto.go, note.go, verify.go, note_test.go)
-├── typescript/                          # Cliente TypeScript (Node >=26, Vitest)
-├── python/                              # Cliente Python (pyproject.toml, pytest)
-├── csharp/                              # Cliente C# (.NET 11, xUnit)
-├── java/                                # Cliente Java (Maven, JUnit 5)
-├── c/                                   # Cliente C11 (CMake, OpenSSL + libsodium + liboqs)
-├── swift/                               # Cliente Swift 6.4 (SwiftPM, COQS/CSodium/COpenSSL)
-├── testdata/vectors/manifest.json       # 16 vectores compartidos (Ed25519 + ML-DSA-44 real)
+├── go.mod                               # Módulo Go principal (Go 1.27, solo stdlib)
+├── cmd/
+│   ├── verify-d2/                       # CLI Go D2/C2SP (main.go, main_test.go)
+│   └── verify-evidence-pack/            # CLI Go Evidence Pack (sello de retención Ed25519)
+├── internal/d2note/                     # Librería Go (crypto.go, note.go, verify.go, evidence_pack.go)
+├── mcp-server/                          # Servidor MCP Go sobre stdio
+├── typescript/                          # Cliente TypeScript + mcp-server/ (Node >=26, vitest ^5.1.2)
+├── python/                              # Cliente Python + mcp-server/ (pyproject.toml, pytest)
+├── csharp/                              # Cliente C# + mcp-server/ (.NET 11, xUnit)
+├── java/                                # Cliente Java + mcp-server/ (Maven, JUnit 5)
+├── c/                                   # Cliente C11 + mcp-server/ (CMake, OpenSSL + libsodium + liboqs)
+├── swift/                               # Cliente Swift 6.4 + mcp-server/ (SwiftPM, COQS/CSodium/COpenSSL)
+├── testdata/vectors/manifest.json       # 24 vectores compartidos (T1-T11, A3, B1-B3, SEC1-SEC5)
 ├── tools/
-│   ├── gen-vectors/main.go              # Generador determinista de vectores desde Go 1.27
-│   └── verify-all-clients.py            # Verificador cruzado e2e de todos los CLIs
+│   ├── gen-vectors/main.go              # Generador determinista (-seed, -variants, -out)
+│   └── verify-all-clients.py            # Verificador cruzado e2e (--allow-unverified, --clients)
+├── .github/workflows/ci.yml             # 8 jobs CI (7 lenguajes + cross-client-matrix)
 ├── docs/
 │   ├── especificacion-cliente-verificador-go-d2-c2sp.md
 │   ├── arquitectura-clientes-independientes.md
 │   └── NexusZT-especificación-descentralizar-confianza.md
+├── SECURITY.md
+├── THIRD_PARTY_NOTICES.md
 ├── AGENTS.md
 └── README.md
 ```
@@ -208,14 +257,16 @@ ZeroTrust/
 ### Vectores compartidos y verificación cruzada
 
 ```bash
-# Regenerar testdata/vectors/manifest.json desde Go 1.27
-go run ./tools/gen-vectors
+# Regenerar testdata/vectors/manifest.json de forma determinista desde Go 1.27
+go run ./tools/gen-vectors -seed <64-hex> -variants 1 -out testdata/vectors
 
-# Verificación cruzada e2e en Windows (Go, TypeScript, Python, C#)
-python tools/verify-all-clients.py windows
+# Verificación cruzada e2e en Windows (Go, TypeScript, Python, C#, Java)
+python tools/verify-all-clients.py --clients go,typescript,python,csharp,java
 
-# Verificación cruzada e2e en Kali-Linux WSL2 (C, Swift)
+# Verificación cruzada e2e en Kali-Linux WSL2 (C, Swift, Java)
 wsl -d kali-linux -- python3 /mnt/c/Users/sonet/Documents/GitHub/ZeroTrust/tools/verify-all-clients.py wsl
+
+# Nota: typescript/src/cli.ts corrige SEC4 para no pasar una Policy vacía cuando no hay --policy.
 ```
 
 ### Comandos por lenguaje

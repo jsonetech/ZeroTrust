@@ -1,6 +1,6 @@
 # Arquitectura Técnica — Clientes Independientes D2/C2SP (ZeroTrust)
 
-Este documento describe la arquitectura implementada para los **7 clientes verificadores D2/C2SP** del repositorio [ZeroTrust](file:///c:/Users/sonet/Documents/GitHub/ZeroTrust), alineada 1:1 con el código fuente, las librerías criptográficas reales y la suite de validación cruzada en `testdata/vectors/manifest.json`.
+Este documento describe la arquitectura implementada para los **7 clientes verificadores D2/C2SP** y los **7 servidores MCP** del repositorio [ZeroTrust](../README.md), alineada 1:1 con el código fuente, las librerías criptográficas reales y la suite de validación cruzada en `testdata/vectors/manifest.json` (24 vectores).
 
 ---
 
@@ -20,20 +20,12 @@ Este documento describe la arquitectura implementada para los **7 clientes verif
 
 ## 2. Arquitectura por capas (idéntica en los 7 clientes)
 
-```text
-[CLI / Entrada]  (--note | <bundle-dir>, [witness-keys-dir], [--policy], [--json])
-       │
-       ▼
-[Policy Loader]  (JSON policy_version=1 + merge de witness-keys/*.hex; S1 hex/base64)
-       │
-       ▼
-[D2 Parser]      (Normalización CRLF→LF → canonical_text → clasificación 68 / 64 / 2432 B)
-       │
-       ▼
-[Crypto Engine]  (SHA-256 key_id + Ed25519 + ML-DSA-44 FIPS 204)
-       │
-       ▼
-[Quorum Engine]  (B1 LogVkey → Fail-open check → 2-of-N distinct operators → VerdictOutput)
+```mermaid
+flowchart TD
+    A["CLI / Entrada\n(--note | bundle-dir, witness-keys-dir, --policy, --allow-unverified, --json)"] --> B["Policy Loader\n(JSON policy_version=1 + witness-keys/*.hex; S1 hex/base64)"]
+    B --> C["D2 Parser\n(CRLF->LF -> canonical_text -> 68 / 76 / 2432 B)"]
+    C --> D["Crypto Engine\n(SHA-256 key_id + Ed25519 + ML-DSA-44 FIPS 204)"]
+    D --> E["Quorum Engine\n(B1 LogVkey -> Fail-open / A3 -> 2-of-N operadores distintos -> VerdictOutput)"]
 ```
 
 ---
@@ -54,12 +46,13 @@ Este documento describe la arquitectura implementada para los **7 clientes verif
 
 ## 4. Suite de validación cruzada (`testdata/vectors/manifest.json`)
 
-El generador [tools/gen-vectors/main.go](file:///c:/Users/sonet/Documents/GitHub/ZeroTrust/tools/gen-vectors/main.go) produce 16 vectores deterministas cubriendo:
+El generador [`tools/gen-vectors/main.go`](../tools/gen-vectors/main.go) (con flags `-seed`, `-variants` y `-out`) produce **24 vectores deterministas** cubriendo:
 - `T1_ed25519_quorum_ok` (con clave base64 C2SP `S1`)
 - `T2_mldsa44_plus_ed25519_ok` (payload real de 2432 B)
 - `T3_mldsa44_tampered_fail` (alteración de 1 bit en firma ML-DSA-44)
-- `T4_no_keys_warning`, `T5_security_fail_open_fixed`, `T6_legacy_origin`
-- `T7_missing_separator`, `T8_bad_prefix_dashdash`, `T9_duplicate_witness_id`, `T10_no_signatures`, `T11_crlf_line_endings`
+- `T4_no_keys_fail` (exit `17`, estricto A3), `A3_allow_unverified_unverified` (`UNVERIFIED`, exit `17`), `A3_zero_cosigs_no_keys_fail` (exit `17`), `A3_zero_cosigs_with_keys_fail` (exit `10`)
+- `T5_security_fail_open_fixed`, `T6_legacy_origin`, `T7_missing_separator`, `T8_bad_prefix_dashdash`, `T9_duplicate_witness_id`, `T10_no_signatures`, `T11_crlf_line_endings`
 - `B1_log_sig_required_missing`, `B1_log_sig_valid_ok`, `B1b_log_sig_invalid`, `B2_same_operator_fail`, `B3_custom_origin_ok`
+- `SEC1–SEC5` (incl. `SEC4_log_sig_does_not_inflate_witness_count` exit `17` y `SEC5_raw_64b_ed25519_rejected` exit `4`)
 
-Todos los clientes producen exactamente el mismo `ok`, `status`, `exit_code` y `key_id` para los 16 casos.
+`tools/verify-all-clients.py` (ejecutado en CI en el job `cross-client-matrix` de `.github/workflows/ci.yml`) valida los 24 casos pasando `--allow-unverified` cuando el manifiesto lo indica. Todos los clientes producen exactamente el mismo `ok`, `status`, `exit_code` y `key_id`.
