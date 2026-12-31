@@ -210,7 +210,7 @@ export function run(opts: CliOptions): VerdictOutput {
   const lines = splitNoteLines(noteText);
   const sigLines = lines.length > 3 ? lines.slice(3) : [];
   try {
-    processSignatures(note, sigLines, policy ?? new Policy());
+    processSignatures(note, sigLines, policy);
   } catch (e) {
     const msg = (e as Error).message;
     return fail(classifyError(msg), msg);
