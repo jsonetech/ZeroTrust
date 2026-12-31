@@ -176,9 +176,50 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - uses: swift-actions/setup-swift@7ca6abe6b3b0e8b5421b88be48feee39cbf52c6a # v2.4.0
+        with:
+          swift-version: "6.0"
+      - name: Install native build dependencies (C and Swift)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build pkg-config libssl-dev libsodium-dev
+      - name: Cache liboqs 0.12.0
+        id: cache-liboqs-matrix
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /opt/liboqs
+          key: liboqs-0.12.0-${{ runner.os }}-${{ runner.arch }}
+      - name: Build liboqs 0.12.0
+        if: steps.cache-liboqs-matrix.outputs.cache-hit != 'true'
+        run: |
+          git init /tmp/liboqs-src
+          git -C /tmp/liboqs-src remote add origin https://github.com/open-quantum-safe/liboqs.git
+          git -C /tmp/liboqs-src fetch --depth 1 origin f4b96220e4bd208895172acc4fedb5a191d9f5b1
+          git -C /tmp/liboqs-src checkout --detach f4b96220e4bd208895172acc4fedb5a191d9f5b1
+          cmake -S /tmp/liboqs-src -B /tmp/liboqs-build -G Ninja \
+            -DCMAKE_INSTALL_PREFIX=/opt/liboqs \
+            -DBUILD_SHARED_LIBS=ON \
+            -DOQS_BUILD_ONLY_LIB=ON \
+            -DOQS_USE_OPENSSL=ON
+          cmake --build /tmp/liboqs-build
+          sudo cmake --install /tmp/liboqs-build
       - run: npm ci && npm run build
         working-directory: typescript
       - run: pip install ./python
       - run: dotnet build csharp/D2Note.Verify.csproj
       - run: mvn -q -f java/pom.xml package -DskipTests
-      - run: python tools/verify-all-clients.py --clients go,typescript,python,csharp,java
+      - name: Build C and Swift verifiers
+        env:
+          PKG_CONFIG_PATH: /opt/liboqs/lib/pkgconfig
+          LD_LIBRARY_PATH: /opt/liboqs/lib
+        run: |
+          cmake -S c -B c/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build c/build
+          swift build --package-path swift
+      - name: Run 7-language cross-client matrix
+        env:
+          PKG_CONFIG_PATH: /opt/liboqs/lib/pkgconfig
+          LD_LIBRARY_PATH: /opt/liboqs/lib
+          D2NOTE_C_BIN: ${{ github.workspace }}/c/build/verify-d2
+          D2NOTE_SWIFT_BIN: ${{ github.workspace }}/swift/.build/debug/verify-d2
+        run: python tools/verify-all-clients.py --clients go,typescript,python,csharp,java,c,swift
