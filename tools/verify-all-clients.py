@@ -2,8 +2,10 @@
 """Cross-client end-to-end CLI verifier for ZeroTrust D2/C2SP clients."""
 from __future__ import annotations
 
+import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,6 +25,8 @@ def verify_client(name: str, base_cmd: list[str]) -> bool:
             with open(note_p, "w", encoding="utf-8", newline="") as f:
                 f.write(tc["note_text"])
             cmd = [*base_cmd, "--note", note_p, "--json"]
+            if tc.get("allow_unverified"):
+                cmd += ["--allow-unverified"]
             if tc.get("policy") is not None:
                 pol_p = os.path.join(d, "policy.json")
                 with open(pol_p, "w", encoding="utf-8") as f:
@@ -48,10 +52,6 @@ def verify_client(name: str, base_cmd: list[str]) -> bool:
     return True
 
 
-import os
-import shutil
-
-
 def java_cmd() -> list[str] | None:
     java_jar = os.environ.get("D2NOTE_JAVA_JAR")
     if java_jar:
@@ -74,38 +74,82 @@ def java_cmd() -> list[str] | None:
     return None
 
 
+def build_client_specs() -> dict[str, tuple[list[str], bool]]:
+    """Map client name -> (base_cmd, is_optional_java)."""
+    c_bin = os.environ.get("D2NOTE_C_BIN", str(ROOT / "c" / "build" / "verify-d2"))
+    swift_bin = os.environ.get(
+        "D2NOTE_SWIFT_BIN", str(ROOT / "swift" / ".build" / "debug" / "verify-d2")
+    )
+    go_bin = ROOT / "testdata" / "verify-d2-go.exe" if os.name == "nt" else ROOT / "testdata" / "verify-d2-go"
+    return {
+        "go": ([str(go_bin)], False),
+        "typescript": (["node", str(ROOT / "typescript" / "dist" / "cli.js")], False),
+        "python": ([sys.executable, "-m", "d2note"], False),
+        "csharp": (
+            ["dotnet", "run", "--project", str(ROOT / "csharp" / "D2Note.Verify.csproj"), "--no-build", "--"],
+            False,
+        ),
+        "java": (java_cmd() or [], True),
+        "c": ([c_bin], False),
+        "swift": ([swift_bin], False),
+    }
+
+
 def main() -> int:
-    mode = sys.argv[1] if len(sys.argv) > 1 else "windows"
+    parser = argparse.ArgumentParser(description="Cross-client end-to-end CLI verifier.")
+    parser.add_argument(
+        "mode",
+        nargs="?",
+        choices=["windows", "wsl", "all"],
+        default="windows",
+        help="Preset client group when --clients is omitted.",
+    )
+    parser.add_argument(
+        "--clients",
+        help="Comma-separated list of clients to verify (e.g. go,python,typescript). Fails if any requested client is unavailable.",
+    )
+    args = parser.parse_args()
+
+    if args.clients:
+        requested = [c.strip().lower() for c in args.clients.split(",") if c.strip()]
+    elif args.mode == "windows":
+        requested = ["go", "typescript", "python", "csharp", "java"]
+    elif args.mode == "wsl":
+        requested = ["c", "swift", "java"]
+    else:
+        requested = ["go", "typescript", "python", "csharp", "java", "c", "swift"]
+
+    specs = build_client_specs()
+    unknown = [c for c in requested if c not in specs]
+    if unknown:
+        print(f"ERROR: unknown client(s): {', '.join(unknown)}")
+        return 2
+
+    explicit = bool(args.clients)
     ok = True
-    if mode == "windows":
-        go_bin = ROOT / "testdata" / "verify-d2-go.exe"
-        subprocess.run(["go", "build", "-o", str(go_bin), "./cmd/verify-d2"], cwd=ROOT, check=True)
-        try:
-            ok &= verify_client("go", [str(go_bin)])
-            ok &= verify_client("typescript", ["node", str(ROOT / "typescript" / "dist" / "cli.js")])
-            ok &= verify_client("python", [sys.executable, "-m", "d2note"])
-            ok &= verify_client(
-                "csharp",
-                ["dotnet", "run", "--project", str(ROOT / "csharp" / "D2Note.Verify.csproj"), "--no-build", "--"],
-            )
-            jcmd = java_cmd()
-            if jcmd:
-                ok &= verify_client("java", jcmd)
-            else:
-                print("SKIP [java]: set D2NOTE_JAVA_JAR or D2NOTE_JAVA_CP_FILE (or install mvn)")
-        finally:
-            if go_bin.exists():
-                go_bin.unlink()
-    elif mode == "wsl":
-        c_bin = os.environ.get("D2NOTE_C_BIN", str(ROOT / "c" / "build" / "verify-d2"))
-        swift_bin = os.environ.get(
-            "D2NOTE_SWIFT_BIN", str(ROOT / "swift" / ".build" / "debug" / "verify-d2")
-        )
-        ok &= verify_client("c", [c_bin])
-        ok &= verify_client("swift", [swift_bin])
-        jcmd = java_cmd()
-        if jcmd:
-            ok &= verify_client("java", jcmd)
+    go_bin = ROOT / "testdata" / "verify-d2-go.exe" if os.name == "nt" else ROOT / "testdata" / "verify-d2-go"
+    built_go = False
+    try:
+        if "go" in requested:
+            subprocess.run(["go", "build", "-o", str(go_bin), "./cmd/verify-d2"], cwd=ROOT, check=True)
+            built_go = True
+        for name in requested:
+            cmd, is_java = specs[name]
+            if is_java and not cmd:
+                if explicit:
+                    print(f"FAIL [java]: requested via --clients but unavailable (set D2NOTE_JAVA_JAR or D2NOTE_JAVA_CP_FILE, or install mvn)")
+                    ok = False
+                else:
+                    print("SKIP [java]: set D2NOTE_JAVA_JAR or D2NOTE_JAVA_CP_FILE (or install mvn)")
+                continue
+            if name in ("c", "swift") and not Path(cmd[0]).exists():
+                print(f"FAIL [{name}]: binary not found at {cmd[0]}")
+                ok = False
+                continue
+            ok &= verify_client(name, cmd)
+    finally:
+        if built_go and go_bin.exists():
+            go_bin.unlink()
     return 0 if ok else 1
 
 
